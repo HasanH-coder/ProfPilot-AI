@@ -475,11 +475,6 @@ class DraftBatch(BaseModel):
     warnings: list[str]
 
 
-class RevisedQuestion(BaseModel):
-    question: QuestionContent
-    change_summary: str
-
-
 class RevisedDraft(BaseModel):
     """A revised question, without its answer key (a key it had is marked out of date)."""
 
@@ -512,18 +507,6 @@ class QuestionKey(BaseModel):
 
 class AnswerKeyBatch(BaseModel):
     keys: list[QuestionKey]
-
-
-class SolutionKey(BaseModel):
-    """A regenerated answer key for a question whose text the professor changed."""
-
-    correct_choice: str | None
-    subpart_answers: list[str] | None
-    answer: str
-    solution: str
-    rubric: list[RubricItem] | None
-    explanation: str | None
-    notes: str | None
 
 
 class VersionVariant(BaseModel):

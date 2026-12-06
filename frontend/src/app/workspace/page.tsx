@@ -18,7 +18,7 @@ export default async function WorkspaceHomePage() {
     <div className="flex flex-col gap-12">
       <PageHeader
         title={professor.fullName ? `Welcome, ${professor.fullName}` : "Welcome"}
-        description="Set up assessments from your course material, previous exams, and your own instructions. AI exam generation and more assistants for teaching and research are coming next."
+        description="Create assessments from your course material, previous exams, and your own instructions. ProfPilot writes the questions, answer keys and exam versions, and you review every change."
       >
         <Link href="/workspace/assessments/new" className={buttonVariants({ size: "lg" })}>
           <LinkPendingIcon>
