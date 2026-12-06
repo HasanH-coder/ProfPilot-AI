@@ -84,8 +84,10 @@ export function PlanReview({ assessmentId }: PlanReviewProps) {
         const interpreting = nextStatus.runs.filter((run) => run.status === "running" && run.kind === "interpretation");
         const rewriting = interpreting.find((run) => !PLAN_STAGES.has(run.stage ?? ""));
         const planning = interpreting.find((run) => PLAN_STAGES.has(run.stage ?? ""));
-        if (rewriting) setPending({ runId: rewriting.id });
-        else if (planning) setPlanProgress({ kind: "preparing", runId: planning.id });
+        // A finished interpretation stays on its progress card until this reload brings its result.
+        setPending(rewriting ? { runId: rewriting.id } : null);
+        if (rewriting) return;
+        if (planning) setPlanProgress({ kind: "preparing", runId: planning.id });
         else if (nextInterpretation.status === "draft" || nextInterpretation.status === "approved") {
           // Start the question plan now, while the professor reads the prompt.
           void preparePlan(assessmentId).then((progress) => {
@@ -102,8 +104,13 @@ export function PlanReview({ assessmentId }: PlanReviewProps) {
   }, [assessmentId, reloads]);
 
   const { run } = useRun(pending?.runId ?? null, (finished) => {
-    setPending(null);
-    if (finished.status === "failed") setActionError(finished.errorMessage ?? "Something went wrong. Please try again.");
+    if (finished.status === "failed") {
+      setPending(null);
+      setActionError(finished.errorMessage ?? "Something went wrong. Please try again.");
+    }
+    // A finished interpretation keeps its progress card until the reload clears it: until then, the page
+    // still holds the old state, which for a first interpretation says there is none yet and offers to start
+    // another (paid) one.
     load();
   });
 

@@ -74,6 +74,41 @@ test("a plan already being prepared is followed, not started again", async () =>
   expect(posts()).toEqual([]);
 });
 
+test("a finished interpretation stays on its progress card until its result has loaded", async () => {
+  // A first interpretation is running; once it finishes, the reload of its result is slow.
+  let reloaded: (value: Interpretation) => void = () => {};
+  let interpretations = 0;
+  let finished = false;
+  vi.mocked(apiRequest).mockImplementation(async (path) => {
+    const url = String(path);
+    if (url.endsWith("/interpretation")) {
+      interpretations += 1;
+      if (interpretations === 1) return { status: "none", staleReasons: [], spec: null, enhancedPrompt: null, inputs: {} };
+      return new Promise<Interpretation>((resolve) => (reloaded = resolve));
+    }
+    if (url.endsWith("/ai-status")) {
+      const runs = finished ? [] : [{ id: "run-1", kind: "interpretation", status: "running", stage: "interpreting" }];
+      return { runs, exam: null, spec: { status: "none" } };
+    }
+    if (url.startsWith("/api/runs/")) {
+      finished = true;
+      return { id: "run-1", kind: "interpretation", status: "succeeded", stage: "done" };
+    }
+    if (url.endsWith("/question-plan")) return { status: "ready", questions: [] };
+    return null;
+  });
+  const screen = await render(<PlanReview assessmentId="a1" />);
+
+  await vi.waitFor(() => expect(interpretations).toBe(2));
+  // While the result loads, the page must not say there is none yet, nor offer to start another run.
+  expect(screen.getByText(/hasn't interpreted this assessment yet/).query()).toBeNull();
+  expect(screen.getByRole("button", { name: "Improve with AI" }).query()).toBeNull();
+  await expect.element(screen.getByRole("status")).toBeVisible();
+
+  reloaded(interpretation);
+  await expect.element(screen.getByText("Write a 60-minute midterm on lectures 3 to 5.")).toBeVisible();
+});
+
 test("a ready plan isn't made again, and Next opens it", async () => {
   serve({ plan: "ready" });
   const screen = await render(<PlanReview assessmentId="a1" />);
