@@ -1,0 +1,30 @@
+# Engineering conventions and safe modification rules
+
+These describe observed patterns at the audited SHA. Documentation guides navigation; check current source, AGENTS.md, tests and migrations before editing. Recommendations are labelled separately.
+
+## Existing conventions
+
+- **Folders/names:** Python snake_case modules/functions, PascalCase services and Pydantic models; routes in app/api, domain pure policies in app/domain, orchestrated I/O in app/services, provider integration in app/ai. `app/models` is not an ORM layer. Frontend kebab-case files, PascalCase components and camelCase TS functions/types; `@/` aliases src. Route groups change layout/loading boundaries without URL segments.
+- **Components:** app pages/layouts default server; interactive files mark `use client`. Server pages authenticate/load owned data and pass serializable props. State is local hooks/refs, not an added global store. Preserve keyed dialogs, stable callback refs, memoized conversation identity, scroll behavior and hydration guards when changing large components.
+- **Styling:** Tailwind utilities and globals.css semantic theme variables, next-themes provider; Base UI/shadcn primitives, `cn` utility, lucide icons. Preserve accessible labels, focus/keyboard behavior, semantic buttons and reduced-motion behavior. Responsive panels remain mounted to retain conversation/voice state.
+- **Forms/actions:** shared validation utilities parse FormData; server actions call getCurrentProfessor, scope by professor_id, translate Supabase errors, refresh() and redirect where appropriate. Beware redirects as thrown framework control flow; don't swallow them in generic catch. Draft/source saves span multiple operations.
+- **API:** FastAPI APIRouter + Depends(get_db/get_ai). `ApiModel` camelCase aliases for JSON, UUID validation for ids; domain AI models often snake_case inside payloads. Browser client fetches Bearer token, decodes safe error envelopes and returns typed results. Add shared TS types + consumers with server schema changes; stream Accept negotiation and PDF/ZIP responses differ from ordinary JSON.
+- **Service/data access:** user-scoped Database Protocol, owner filter + RLS, select_one duplicate checks, filtered mutations. Use ExamStore serialization consistently. New mutations must decide history, approval locks, stale keys, variants, review state, personalization, touched slots and transaction semantics. Existing ordinary mutation races are findings, not conventions to copy.
+- **AI:** central OpenAIService, typed structured output, independent business validators, provider/model settings, Usage and bounded concurrency. Prompt functions live in ai/prompts.py; content framed as untrusted evidence; explicit professor setup re-applied in code. Use stable evidence ids, not request-local labels, for persistence. Conversation tools are allowlisted server operations; do not execute arbitrary model code/SQL/URLs.
+- **Jobs:** JobRunner.start returns persisted run then asyncio work; work stages/heartbeat/Usage, stale timeout, partial saved rows. Direct file/knowledge tasks use separate in-process guards. Increasing workers requires recovery/claims first. No live-token refresh or transaction across a whole AI job exists.
+- **Migrations:** timestamped append-only SQL in supabase/migrations, schema-qualified names/empty search_path helpers, explicit grants/RLS/constraints, owned-parent policies. Keep historical migrations as evidence; add forward migrations for authorized future changes. Column changes must be reflected in TS types, API/schema serialization, context loaders, tests and policies.
+- **Security:** no application service-role client, public project keys only with caller JWT, private Storage owner folder; owned ready source selection and reserved deletion RPC/trigger constraints. Keep `store=False` provider behavior, sanitize error responses, never put provider keys in NEXT_PUBLIC variables or transcripts/logs.
+- **Error handling:** AppError subclasses carry code/message/status; public safe messages vs internal diagnostics. AI transient retries differ from validation retries; don't blindly retry non-idempotent writes. Frontend catches display recoverable feedback; direct Supabase action errors use validators/messages.
+- **Tests:** pytest async services/routes with fake Database/AI, deterministic domain unit tests, Vitest/Playwright component regression tests and API/math helpers. Ruff lint+format, strict TypeScript, ESLint, Next build. Backend env configured by conftest, not real provider secrets. Tests with FakeDatabase do not validate real Postgres/RLS/row caps.
+- **Deployment:** CI tests/build only. Use package/requirements lock conventions and runtime versions from [13](13_DEPLOYMENT_AND_INFRASTRUCTURE.md); there is no verified production deploy script to extend. Read frontend/AGENTS.md before frontend code changes; installed Next docs guidance matters for actual code work.
+
+## Recommended change checklist
+
+1. Read [AGENT_HANDOVER](AGENT_HANDOVER.md) then current relevant path and tests; confirm commit/branch and avoid unrelated rewrites.
+2. Reproduce the concrete failure with a meaningful regression test when behavioral/correctness risk warrants one. Do not add tests that merely copy implementation.
+3. Keep pure policy separate from I/O; reuse established transport/schema/store patterns, not a new framework by default.
+4. Define ownership, invariants, cancellation/retry behavior, expected timestamp and rollback before multi-step writes. Prefer atomic SQL for revision+mutation; don't hide partial failures.
+5. Run relevant tests, lint/type/build checks; state unavailable checks honestly. Use synthetic fixtures and mocked paid AI unless separately authorized for real API calls.
+6. Update the pertinent handover contract/finding and migration notes. Never use this audit as proof deployed schema or external services still match.
+
+Commands and actual audit results: [14](14_TESTING_AND_QUALITY.md). Database contracts: [10](10_DATABASE_AND_STORAGE.md). API inventory: [11](11_API_REFERENCE.md). Future feature boundaries: [17](17_FUTURE_FEATURES_ROADMAP.md).
