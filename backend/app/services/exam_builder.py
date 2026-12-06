@@ -439,9 +439,12 @@ class ExamBuilderService:
         ]
 
 
-async def start_finish_job(db: Database, ai: OpenAIService, exam: dict[str, Any], *, review: bool = True) -> dict[str, Any]:
+async def start_finish_job(
+    db: Database, ai: OpenAIService, exam: dict[str, Any], *, review: bool = True, limited: bool = True
+) -> dict[str, Any]:
     """Creates the other versions and (with `review`) runs the quality check, as a background job. An exam
-    written from its plan has no answer keys yet, so it has nothing for the check to verify."""
+    written from its plan has no answer keys yet, so it has nothing for the check to verify. `limited`: see
+    JobRunner.start (a generation finishing its own exam isn't refused)."""
 
     async def work(run: RunContext) -> None:
         usage = run.usage
@@ -459,5 +462,11 @@ async def start_finish_job(db: Database, ai: OpenAIService, exam: dict[str, Any]
         await store.update_exam(exam["id"], {"status": "ready", "error_message": None})
 
     return await job_runner.start(
-        db, assessment_id=exam["exam_project_id"], kind="versioning", work=work, exam_id=exam["id"], stage="starting"
+        db,
+        assessment_id=exam["exam_project_id"],
+        kind="versioning",
+        work=work,
+        exam_id=exam["id"],
+        stage="starting",
+        limited=limited,
     )

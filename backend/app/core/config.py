@@ -71,6 +71,17 @@ class Settings(BaseSettings):
     # professors generate at the same time and OpenAI's per-minute limits are reached.
     max_concurrent_generation_calls: int = 6
 
+    # --- Spending and load controls (see app/core/limits.py) -----------------------
+    # Requests that may start AI work (any call other than a read that reaches the AI), per professor,
+    # in each window. Generous for a person; it stops a script or a stuck page from multiplying cost.
+    ai_requests_per_window: int = Field(default=60, ge=1)
+    ai_request_window_seconds: int = Field(default=300, ge=1)
+    # Background AI jobs one professor may have running at once, over all their assessments. Steps a
+    # job starts itself (an exam's other versions after its questions) don't count against it.
+    max_running_jobs_per_professor: int = Field(default=4, ge=1)
+    # OpenAI requests this server makes at once, for everyone together; the others wait their turn.
+    max_concurrent_ai_requests: int = Field(default=32, ge=1)
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

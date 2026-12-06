@@ -1042,7 +1042,7 @@ class ExamGenerationService:
 
         try:
             if len(full.versions) > 1:
-                await start_finish_job(self.db, self.ai, full.exam, review=False)
+                await start_finish_job(self.db, self.ai, full.exam, review=False, limited=False)
         except ConflictError:
             # Already creating the versions of this exam.
             logger.info("Versions already being created for exam %s", exam_id)

@@ -7,6 +7,7 @@ from fastapi import Header
 from fastapi.testclient import TestClient
 
 from app.api.deps import get_ai, get_db
+from app.core import limits
 from app.core.errors import AuthenticationError
 from app.main import app
 from app.services import realtime_session
@@ -43,6 +44,7 @@ def db_b(supabase: FakeSupabase) -> FakeDatabase:
 @pytest.fixture(autouse=True)
 def _reset_rate_limits() -> None:
     realtime_session._recent.clear()
+    limits.reset()
 
 
 @pytest.fixture

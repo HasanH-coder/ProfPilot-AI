@@ -56,6 +56,14 @@ class InvalidInputError(AppError):
     default_message = "Some of the information isn't valid."
 
 
+class RateLimitedError(AppError):
+    """Too much was asked for in a short time (spending and load controls)."""
+
+    status_code = 429
+    code = "rate_limited"
+    default_message = "That's a lot of AI work in a short time. Please wait a minute and try again."
+
+
 class AIServiceError(AppError):
     """The AI service failed, timed out, or returned something unusable."""
 

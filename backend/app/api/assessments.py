@@ -517,7 +517,8 @@ async def _require_read_material(db: Database, ai: OpenAIService, assessment_id:
         await DocumentIngestionService(db, ai, run.usage).process_pending(documents)
 
     with contextlib.suppress(ConflictError):  # already reading this assessment's files
-        await job_runner.start(db, assessment_id=assessment_id, kind="document_processing", work=work)
+        # Not limited: the exam the professor asked for can't start without it.
+        await job_runner.start(db, assessment_id=assessment_id, kind="document_processing", work=work, limited=False)
     raise ConflictError(
         "The course material isn't read yet: "
         + " ".join(problems)

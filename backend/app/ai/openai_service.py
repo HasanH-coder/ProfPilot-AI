@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from app.core.config import settings
 from app.core.errors import AIBusyError, AIServiceError, AITimeoutError, AppError
+from app.core.limits import ai_slot
 
 logger = logging.getLogger("profpilot.ai")
 
@@ -407,10 +408,12 @@ R = TypeVar("R")
 
 
 async def _patiently(purpose: str, call: Callable[[], Awaitable[R]]) -> R:
-    """An OpenAI request that waits out a busy service a few times before failing."""
+    """An OpenAI request that waits out a busy service a few times before failing. It waits for its turn when
+    this server already has MAX_CONCURRENT_AI_REQUESTS in flight (a slot is held only while a request runs)."""
     for attempt in range(len(_BUSY_PAUSES) + 1):
         try:
-            return await call()
+            async with ai_slot():
+                return await call()
         except openai.OpenAIError as error:
             pause = _busy_pause(error, attempt)
             if pause is None:

@@ -23,7 +23,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.ai.openai_service import Usage
-from app.core.errors import AppError, AuthenticationError, ConflictError
+from app.core.config import settings
+from app.core.errors import AppError, AuthenticationError, ConflictError, RateLimitedError
 from app.db.supabase import Database
 
 logger = logging.getLogger("profpilot.jobs")
@@ -198,8 +199,13 @@ class JobRunner:
         work: Work,
         exam_id: str | None = None,
         stage: str = "starting",
+        limited: bool = True,
     ) -> dict[str, Any]:
+        """Starts `work` as a background job. `limited`: it counts against the professor's running-job cap
+        (False for a step another job or request needs to finish its own work, so it's never left half done)."""
         await self._expire_stale(db, assessment_id, kind)
+        if limited:
+            await self._admit(db)
         try:
             rows = await db.insert(
                 "ai_runs",
@@ -281,6 +287,21 @@ class JobRunner:
                     await interrupt_exam(context.db, exam_id, generation=True, review=True)
             except Exception as error:  # the next read repairs it (settle_exam)
                 logger.warning("Could not record the interruption of job %s: %s", run_id, type(error).__name__)
+
+    async def _admit(self, db: Database) -> None:
+        """Refuses a new job while the professor already has MAX_RUNNING_JOBS_PER_PROFESSOR running (over all
+        their assessments). Counted in the database, so it holds whichever server runs the jobs."""
+        running = await db.select(
+            "ai_runs",
+            columns=RUN_COLUMNS,
+            filters=[("status", "eq", "running"), ("professor_id", "eq", db.professor_id)],
+        )
+        live = sum(1 for run in running if not is_stale(run))
+        if live >= settings.max_running_jobs_per_professor:
+            raise RateLimitedError(
+                f"ProfPilot is already working on {live} things for you. Wait until one of them is done, then try again.",
+                code="too_many_jobs",
+            )
 
     async def _expire_stale(self, db: Database, assessment_id: str, kind: str) -> None:
         running = await db.select(
