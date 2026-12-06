@@ -95,14 +95,20 @@ class ExamReviewService:
             "estimatedTotalMinutes": minutes,
             "versions": [_version_summary(full, version, spec) for version in full.versions],
         }
-        await self.store.update_exam(
-            exam_id,
+        # The verdict is saved only if no question changed while the check ran (a change resets the status:
+        # see ExamStore.mark_content_changed); otherwise its report is kept, shown as out of date.
+        judged = await self.db.update(
+            "exams",
             {
                 "review": review,
                 "review_status": "needs_attention" if unresolved else "passed",
                 "reviewed_at": review["checkedAt"],
             },
+            filters=[("id", "eq", exam_id), ("review_status", "eq", "running"), ("professor_id", "eq", self.db.professor_id)],
+            columns="id",
         )
+        if not judged:
+            await self.store.update_exam(exam_id, {"review": review, "reviewed_at": review["checkedAt"]})
         return review
 
     # -- Checks in code --------------------------------------------------------------

@@ -46,6 +46,10 @@ from app.services.lecture_knowledge import matching_refs, render_topics
 from app.services.personalization import PreferenceService
 
 LOCKED_MESSAGE = "This question is approved and locked. Unlock it to change it."
+CHANGED_MESSAGE = (
+    "This question was changed or approved while your change was being made, so it was kept as it is. "
+    "Look at it again and retry if you still want the change."
+)
 _LEVELS = ["easy", "medium", "hard"]
 
 # Quick actions in the editor. Each is an instruction plus, for harder/easier,
@@ -247,13 +251,10 @@ class QuestionRevisionService:
         )
         content = as_content(result.question)
         label = f"[{preset}] " if preset else ""
-        await self.store.record_revision(
+        # Applied only to the question as it was read before the AI call: an edit or approval made while
+        # the AI was writing wins.
+        updated = await self._change(
             question,
-            source="ai_revision",
-            instruction=(label + (instruction or PRESETS.get(preset or "", {}).get("label", ""))).strip(),
-        )
-        updated = await self.store.update_question(
-            question["id"],
             {
                 **content_to_row(
                     content,
@@ -266,8 +267,22 @@ class QuestionRevisionService:
                 **kept_key(question, content),
                 "status": "draft",
             },
+            source="ai_revision",
+            instruction=(label + (instruction or PRESETS.get(preset or "", {}).get("label", ""))).strip(),
         )
         return {"question": updated, "changeSummary": result.change_summary, **await self._version_warnings(updated, ctx)}
+
+    async def _change(
+        self, question: dict[str, Any], values: dict[str, Any], *, source: str, instruction: str | None
+    ) -> dict[str, Any]:
+        """Saves the question's previous state as a revision and applies the change, only if the question is
+        still as it was read and isn't approved (else nothing changes). The exam's quality check and "final"
+        mark then describe an older exam."""
+        updated = await self.store.change_question(question, values, source=source, instruction=instruction, unless_approved=True)
+        if updated is None:
+            raise ConflictError(CHANGED_MESSAGE, code="question_changed")
+        await self.store.mark_content_changed(question["exam_id"])
+        return updated
 
     # -- Answer key ----------------------------------------------------------------------
 
@@ -365,8 +380,7 @@ class QuestionRevisionService:
         }
         if "section_id" in sent:
             values["section_id"] = changes["section_id"]
-        await self.store.record_revision(question, source="manual_edit", instruction="Edited by the professor")
-        updated = await self.store.update_question(question["id"], values)
+        updated = await self._change(question, values, source="manual_edit", instruction="Edited by the professor")
         ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False)
         return {"question": updated, **await self._version_warnings(updated, ctx)}
 
@@ -390,10 +404,12 @@ class QuestionRevisionService:
         if revision is None:
             raise NotFoundError("This revision doesn't exist.")
         snapshot = {name: revision["snapshot"].get(name) for name in SNAPSHOT_FIELDS if name in revision["snapshot"]}
-        await self.store.record_revision(
-            question, source="restore", instruction=f"Restored revision {revision['revision_number']}"
+        updated = await self._change(
+            question,
+            {**snapshot, "status": "draft"},
+            source="restore",
+            instruction=f"Restored revision {revision['revision_number']}",
         )
-        updated = await self.store.update_question(question["id"], {**snapshot, "status": "draft"})
         return {"question": updated}
 
     # -- Status, deletion, order -------------------------------------------------------------
@@ -422,7 +438,16 @@ class QuestionRevisionService:
         if any(twin["status"] == "approved" for twin in twins):
             raise ConflictError("Unlock this question (in every version) before deleting it.", code="question_locked")
         for twin in twins:
-            await self.store.delete_question(twin["id"])
+            # Never one approved meanwhile.
+            await self.db.delete(
+                "exam_questions",
+                filters=[
+                    ("id", "eq", twin["id"]),
+                    ("status", "neq", "approved"),
+                    ("professor_id", "eq", self.db.professor_id),
+                ],
+            )
+        await self.store.mark_content_changed(question["exam_id"])
 
     async def reorder(self, exam_id: str, version_id: str, question_ids: list[str]) -> None:
         exam = await self.store.get_exam(exam_id)
@@ -431,6 +456,7 @@ class QuestionRevisionService:
         version_id = parse_id(version_id, what="version")
         ids = [parse_id(question_id, what="question") for question_id in question_ids]
         await self.db.rpc("reorder_exam_questions", {"p_version_id": version_id, "p_question_ids": ids})
+        await self.store.mark_content_changed(exam["id"])
 
     async def sync_variants(self, question_id: str) -> dict[str, Any]:
         """Rewrites this question's equivalents in the other versions to match it."""
@@ -468,11 +494,20 @@ class QuestionRevisionService:
                     },
                 )
             else:
-                await self.store.record_revision(
-                    twin, source="ai_revision", instruction="Matched to the edited question in another version"
+                row = await self.store.change_question(
+                    twin,
+                    {**values, "status": "draft"},
+                    source="ai_revision",
+                    instruction="Matched to the edited question in another version",
+                    unless_approved=True,
                 )
-                row = await self.store.update_question(twin["id"], {**values, "status": "draft"})
+                if row is None:
+                    # Edited or approved in that version while this was written: the professor's version stays.
+                    skipped.append(version["label"])
+                    continue
             changed.append(row)
+        if changed:
+            await self.store.mark_content_changed(exam["id"])
         return {"questions": changed, "skippedVersions": skipped}
 
     async def _version_warnings(self, question: dict[str, Any], ctx: GenerationContext) -> dict[str, Any]:

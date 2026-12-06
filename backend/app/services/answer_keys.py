@@ -251,4 +251,7 @@ class AnswerKeyService:
                 updated = await self.store.update_if_unchanged(row, values)
             if updated is not None:
                 saved.append((updated, (key.notes or "").strip() or None))
+        if saved:
+            # The quality check and "final" mark were about the keys as they were.
+            await self.store.mark_content_changed(full.exam["id"])
         return saved

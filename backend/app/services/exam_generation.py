@@ -1074,8 +1074,12 @@ class ExamGenerationService:
 
         # Independent batches run concurrently (bounded); each question keeps its
         # planned number as its position, so the order never depends on timing.
-        async with timed("full_generation.questions", self.usage):
-            await gather_limited(settings.max_concurrent_generation_calls, [generate(batch) for batch in batches])
+        try:
+            async with timed("full_generation.questions", self.usage):
+                await gather_limited(settings.max_concurrent_generation_calls, [generate(batch) for batch in batches])
+        finally:
+            # Also when some batches failed: those written are saved.
+            await self.store.mark_content_changed(exam_id)
 
     async def _replace_planned(
         self, full: FullExam, previous: dict[str, Any], values: dict[str, Any], number: int
@@ -1350,7 +1354,7 @@ class ExamGenerationService:
         )
         content = normalize_content(result.questions[0])
         section = _section_for(full, content.type, ctx.spec)
-        return await self.store.insert_question(
+        row = await self.store.insert_question(
             exam_id,
             primary["id"],
             {
@@ -1359,6 +1363,8 @@ class ExamGenerationService:
                 "section_id": section["id"] if section else None,
             },
         )
+        await self.store.mark_content_changed(exam_id)
+        return row
 
 
 def _single_problems(

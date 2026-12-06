@@ -816,6 +816,13 @@ class ExamStore:
     async def update_exam(self, exam_id: str, values: dict[str, Any]) -> None:
         await self.db.update("exams", values, filters=self._owned(("id", "eq", exam_id)), columns="id")
 
+    async def mark_content_changed(self, exam_id: str) -> None:
+        """After the professor (or a job they started) changes questions, keys or their order: the quality
+        check's result and "marked as final" describe the exam as it was. The check's report is kept (shown
+        as out of date) and must be run again; the exam is marked final again by the professor. The quality
+        check's own fixes don't call this (see ExamReviewService.review)."""
+        await self.update_exam(exam_id, {"review_status": "not_run", "finalized_at": None})
+
     async def delete_exam(self, exam_id: str) -> None:
         await self.db.delete("exams", filters=self._owned(("id", "eq", exam_id)))
 
@@ -927,15 +934,24 @@ class ExamStore:
         return rows[0]
 
     async def change_question(
-        self, question: dict[str, Any], values: dict[str, Any], *, source: str, instruction: str | None
+        self,
+        question: dict[str, Any],
+        values: dict[str, Any],
+        *,
+        source: str,
+        instruction: str | None,
+        unless_approved: bool = False,
     ) -> dict[str, Any] | None:
         """Records the question's revision and applies the change, keeping the two consistent: a revision
         stays only with its change. The change applies only if the question is still as it was read (else
-        None: a professor's edit or approval meanwhile wins). The API runs each write in its own
+        None: a professor's edit or approval meanwhile wins). `unless_approved`: also never change an
+        approved question (the editing paths, which a lock forbids). The API runs each write in its own
         transaction, so if the change fails, its revision is removed again; if the request failed after
         the change was saved, both are kept."""
         revision = await self.record_revision(question, source=source, instruction=instruction)
         filters = self._owned(("id", "eq", question["id"]), ("updated_at", "eq", question["updated_at"]))
+        if unless_approved:
+            filters.append(("status", "neq", "approved"))
         try:
             rows = await self.db.update("exam_questions", values, filters=filters, columns=QUESTION_COLUMNS)
         except Exception:

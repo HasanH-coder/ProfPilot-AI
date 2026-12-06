@@ -156,7 +156,11 @@ export function QualityCheckPanel({
   onRun: () => void;
 }) {
   const review = exam.review;
-  const badge = REVIEW_BADGES[running ? "running" : exam.reviewStatus];
+  // A report whose status went back to "not run": the exam changed after it was checked.
+  const outdated = !running && Boolean(review) && exam.reviewStatus === "not_run";
+  const badge = outdated
+    ? { label: "Out of date", className: "border-amber-500/50 text-amber-700 dark:text-amber-400" }
+    : REVIEW_BADGES[running ? "running" : exam.reviewStatus];
   const issues = (review?.issues ?? []).filter((issue) => !issue.versionLabel || issue.versionLabel === versionLabel);
   const order = { critical: 0, warning: 1, info: 2 } as const;
   issues.sort((a, b) => order[a.severity] - order[b.severity]);
@@ -217,7 +221,12 @@ export function QualityCheckPanel({
               No open issues for this version.
             </p>
           )}
-          {exam.reviewedAt && <p className="text-xs text-muted-foreground">Checked {timeAgo(exam.reviewedAt)}</p>}
+          {exam.reviewedAt && (
+            <p className="text-xs text-muted-foreground">
+              Checked {timeAgo(exam.reviewedAt)}
+              {outdated && ". The exam has changed since: run the check again to see where it stands now."}
+            </p>
+          )}
         </>
       ) : (
         <p className="text-sm text-muted-foreground">

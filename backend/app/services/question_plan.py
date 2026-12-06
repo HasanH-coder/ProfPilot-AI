@@ -371,9 +371,11 @@ class QuestionPlanService:
         if exam is not None:
             full = await self.store.load(exam["id"])
             planned = {question.number for question in plan.questions}
-            for row in full.questions:
-                if row["position"] not in planned:
-                    await self.store.delete_question(row["id"])
+            removed = [row for row in full.questions if row["position"] not in planned]
+            for row in removed:
+                await self.store.delete_question(row["id"])
+            if removed:
+                await self.store.mark_content_changed(exam["id"])
             written = {row["position"] for row in full.version_questions(full.primary_version["id"])}
             state.outdated = [number for number in {*state.outdated, *changed} if number in written and number in planned]
         state.plan = plan
