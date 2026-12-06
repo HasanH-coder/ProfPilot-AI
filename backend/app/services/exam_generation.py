@@ -209,7 +209,19 @@ class GenerationContext:
         ]
 
 
-async def load_generation_context(db: Database, assessment_id: str, *, require_approved: bool = True) -> GenerationContext:
+async def load_generation_context(
+    db: Database,
+    assessment_id: str,
+    *,
+    require_approved: bool = True,
+    exam: dict[str, Any] | None = None,
+    usage: Usage | None = None,
+    ai: OpenAIService | None = None,
+) -> GenerationContext:
+    """`exam`: work on an existing exam follows the requirements it was written from (its spec and brief
+    snapshot), not the assessment's current ones, which the professor may have changed or interpreted
+    anew since. Otherwise the current requirements are used, first brought in line with a brief the
+    professor edited (see PromptInterpreterService.update_spec_to_brief)."""
     context = AssessmentContextService(db)
     assessment_id = parse_id(assessment_id, what="assessment")
     # Four independent reads as the professor, at once. Nothing is analysed
@@ -220,17 +232,25 @@ async def load_generation_context(db: Database, assessment_id: str, *, require_a
         context.get_style_profile(assessment_id),
         context.get_preferences(),
     )
+    snapshot = ((exam or {}).get("spec_snapshot") or {}).get("spec")
+    interpreter = PromptInterpreterService(db, ai or get_openai_service(), usage)
+    if snapshot is None:
+        record = await interpreter.update_spec_to_brief(record)
     if require_approved:
-        spec = await PromptInterpreterService(db, get_openai_service()).approved_spec(record, documents)
+        spec = await interpreter.approved_spec(record, documents)
     else:
-        if not record.exam_spec:
+        if not record.exam_spec and snapshot is None:
             raise ConflictError("Improve with AI and approve the plan first.", code="spec_missing")
-        spec = ExamSpec.model_validate(record.exam_spec["spec"])
+        spec = ExamSpec.model_validate(snapshot or record.exam_spec["spec"])
+    brief = record.enhanced_prompt or ""
+    if snapshot is not None:
+        spec = ExamSpec.model_validate(snapshot)
+        brief = exam.get("enhanced_prompt_snapshot") or brief  # type: ignore[union-attr]
     knowledge, pages = await asyncio.gather(context.get_knowledge(documents), context.get_pages(documents))
     return GenerationContext(
         record=record,
         spec=spec,
-        enhanced_prompt=record.enhanced_prompt or "",
+        enhanced_prompt=brief,
         documents=documents,
         style=style[0] if style else None,
         preferences=preferences,
@@ -239,9 +259,17 @@ async def load_generation_context(db: Database, assessment_id: str, *, require_a
     )
 
 
-async def load_planning_context(db: Database, assessment_id: str, *, require_approved: bool = True) -> GenerationContext:
+async def load_planning_context(
+    db: Database,
+    assessment_id: str,
+    *,
+    require_approved: bool = True,
+    exam: dict[str, Any] | None = None,
+    usage: Usage | None = None,
+    ai: OpenAIService | None = None,
+) -> GenerationContext:
     """The context, with every lecture's slide words, which the planner is given."""
-    ctx = await load_generation_context(db, assessment_id, require_approved=require_approved)
+    ctx = await load_generation_context(db, assessment_id, require_approved=require_approved, exam=exam, usage=usage, ai=ai)
     # Lectures read before their slides' words were kept get them now (from their PDFs, no AI).
     if any(doc.id not in ctx.pages for doc in ctx.documents if has_slides(doc) and doc.processing_status == "ready"):
         await ensure_page_words(db, ctx.documents)
@@ -983,8 +1011,8 @@ class ExamGenerationService:
             raise
 
     async def _run_full(self, assessment_id: str, exam_id: str, run: RunContext, rewrite: frozenset[int]) -> None:
-        ctx = await load_planning_context(self.db, assessment_id)
         full = await self.store.load(exam_id)
+        ctx = await load_planning_context(self.db, assessment_id, exam=full.exam, usage=self.usage, ai=self.ai)
 
         await run.stage("planning")
         if full.exam.get("plan"):

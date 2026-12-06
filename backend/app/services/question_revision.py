@@ -161,7 +161,8 @@ class QuestionRevisionService:
         request = " ".join(parts)
 
         ctx, full = await asyncio.gather(
-            load_generation_context(self.db, exam["exam_project_id"], require_approved=False), self.store.load(exam["id"])
+            load_generation_context(self.db, exam["exam_project_id"], require_approved=False, exam=exam),
+            self.store.load(exam["id"]),
         )
         number = _number_of(full, question)
         siblings = full.version_questions(question["version_id"])
@@ -292,7 +293,7 @@ class QuestionRevisionService:
 
         result = await AnswerKeyService(self.db, self.ai, self.usage).write_one(question_id)
         exam = await self.store.get_exam(result["question"]["exam_id"])
-        ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False)
+        ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False, exam=exam)
         return {**result, **await self._version_warnings(result["question"], ctx)}
 
     # -- Manual edits ----------------------------------------------------------------------
@@ -381,7 +382,7 @@ class QuestionRevisionService:
         if "section_id" in sent:
             values["section_id"] = changes["section_id"]
         updated = await self._change(question, values, source="manual_edit", instruction="Edited by the professor")
-        ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False)
+        ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False, exam=exam)
         return {"question": updated, **await self._version_warnings(updated, ctx)}
 
     # -- History -----------------------------------------------------------------------------
@@ -467,7 +468,7 @@ class QuestionRevisionService:
         full = await self.store.load(exam["id"])
         if len(full.versions) < 2:
             raise ConflictError("This exam has only one version.", code="single_version")
-        ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False)
+        ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False, exam=exam)
         generation = ExamGenerationService(self.db, self.ai, self.usage)
         changed: list[dict[str, Any]] = []
         skipped: list[str] = []

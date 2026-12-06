@@ -142,7 +142,7 @@ class AnswerKeyService:
                 code="question_locked",
             )
         full = await self.store.load(exam["id"])
-        ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False)
+        ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False, exam=exam)
         saved = await self._write(ctx, full, [question])
         if not saved:
             raise ConflictError(
@@ -158,7 +158,7 @@ class AnswerKeyService:
         rows = [row for version in full.versions for row in full.version_questions(version["id"]) if needs_key(row)]
         if not rows:
             return {"written": 0, "failed": 0}
-        ctx = await load_generation_context(self.db, full.exam["exam_project_id"], require_approved=False)
+        ctx = await load_generation_context(self.db, full.exam["exam_project_id"], require_approved=False, exam=full.exam)
         batches = [rows[index : index + _BATCH_SIZE] for index in range(0, len(rows), _BATCH_SIZE)]
         failed = 0
 

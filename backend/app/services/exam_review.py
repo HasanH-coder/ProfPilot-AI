@@ -64,7 +64,7 @@ class ExamReviewService:
     async def review(self, exam_id: str, *, ctx: GenerationContext | None = None) -> dict[str, Any]:
         full = await self.store.load(exam_id)
         if ctx is None:
-            ctx = await load_generation_context(self.db, full.exam["exam_project_id"], require_approved=False)
+            ctx = await load_generation_context(self.db, full.exam["exam_project_id"], require_approved=False, exam=full.exam)
         await self.store.update_exam(exam_id, {"review_status": "running"})
         try:
             issues = self._deterministic_issues(full, ctx)

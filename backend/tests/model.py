@@ -537,8 +537,22 @@ def well_behaved_plan_change(call: dict[str, Any]) -> ExamPlan:
     return plan
 
 
+def well_behaved_spec_update(call: dict[str, Any]) -> ExamSpec:
+    """The spec it was shown, with the question count an edited brief states ('exactly 7 questions')."""
+    text = call["input"]
+    shown = text.split("(application data)\n", 1)[1].split("\n\nTHE EDITED BRIEF", 1)[0]
+    brief = text.split("replaces the previous brief)\n", 1)[1].split("\n\nReturn the updated ExamSpec now.", 1)[0]
+    spec = ExamSpec.model_validate(json.loads(shown))
+    count = re.search(r"exactly (\d+) questions", brief)
+    if count:
+        spec.question_count_min = spec.question_count_max = int(count.group(1))
+        spec.question_count_source = "professor"
+    return spec
+
+
 def install_well_behaved(ai: FakeAI) -> FakeAI:
     ai.on("interpret_assessment", well_behaved_interpretation)
+    ai.on("update_spec_to_brief", well_behaved_spec_update)
     ai.on("plan_exam", well_behaved_plan)
     ai.on("replan_exam", well_behaved_plan)
     ai.on("change_plan", well_behaved_plan_change)

@@ -42,7 +42,7 @@ from app.services.exam_generation import (
 )
 from app.services.exam_store import ExamStore, serialize_question
 from app.services.jobs import RUN_COLUMNS, RunContext, is_stale, job_runner
-from app.services.prompt_interpreter import QUESTION_PLAN_KEY
+from app.services.prompt_interpreter import QUESTION_PLAN_KEY, PromptInterpreterService
 
 # Planning and plan changes run as interpretation jobs: they continue the same review, must not overlap a
 # new interpretation, and whatever replaces the prompt stops them. The stage tells them apart.
@@ -265,7 +265,7 @@ class QuestionPlanService:
     async def create(self, assessment_id: str, run: RunContext) -> None:
         """Plans every question. The page shows the plan as it is made (the sections first, then each
         question once it is planned), and the professor's changes made meanwhile are kept."""
-        ctx = await load_planning_context(self.db, assessment_id, require_approved=False)
+        ctx = await load_planning_context(self.db, assessment_id, require_approved=False, usage=self.usage, ai=self.ai)
         planner = ExamPlanningService(self.db, self.ai, self.usage)
 
         def mine(record: AssessmentRecord) -> PlanState | None:
@@ -333,7 +333,7 @@ class QuestionPlanService:
         _, state = await self._state(assessment_id)
         if state.status != "ready":
             raise ConflictError("Wait until every question is planned to change the plan.", code="plan_incomplete")
-        ctx = await load_planning_context(self.db, assessment_id, require_approved=False)
+        ctx = await load_planning_context(self.db, assessment_id, require_approved=False, usage=self.usage, ai=self.ai)
         async with timed("question_plan.change", self.usage):
             changed = await ExamPlanningService(self.db, self.ai, self.usage).change(ctx, state.plan, instruction)
         async with plan_lock(assessment_id):
@@ -417,6 +417,8 @@ class QuestionPlanService:
                 raise ConflictError("This assessment already has an exam. Replace it to start again.", code="exam_exists")
             await require_idle(self.db, record.id, kinds=("generation", "review", "versioning"), doing="replace the exam")
             await self.store.delete_exam(existing["id"])
+        # Normally already done by planning; the exam keeps the spec as the (possibly edited) brief says.
+        record = await PromptInterpreterService(self.db, self.ai, self.usage).update_spec_to_brief(record)
         envelope = {key: value for key, value in (record.exam_spec or {}).items() if key != QUESTION_PLAN_KEY}
         exam = await self.store.create_exam(
             record.id, mode="full", spec_envelope=envelope, enhanced_prompt=record.enhanced_prompt, status="building"
@@ -441,12 +443,12 @@ class QuestionPlanService:
     async def write(self, assessment_id: str, number: int, run: RunContext) -> None:
         """Writes (or rewrites) one planned question. The quality check runs when the exam is finished.
         A question already written there is replaced only once the new one is written (see write_slots)."""
-        ctx = await load_planning_context(self.db, assessment_id)
         _, state = await self._state(assessment_id)
         slot = state.slot(number)
         exam = await self._exam_of(assessment_id, state)
         if exam is None:
             raise ConflictError("This plan's exam no longer exists. Write the question again.", code="exam_missing")
+        ctx = await load_planning_context(self.db, assessment_id, exam=exam, usage=self.usage, ai=self.ai)
         await self.store.update_exam(exam["id"], {"plan": state.plan.model_dump(), "status": "building", "error_message": None})
         async with timed("question_plan.write", self.usage):
             await ExamGenerationService(self.db, self.ai, self.usage).write_slots(ctx, exam["id"], state.plan, [slot], run=run)

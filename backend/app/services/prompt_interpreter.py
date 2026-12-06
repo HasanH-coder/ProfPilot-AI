@@ -11,11 +11,12 @@ are applied again in code, so the AI can never change them.
 """
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from typing import Any
 
 from app.ai.openai_service import OpenAIService, Usage, gather_limited
-from app.ai.prompts import DataFramer, interpreter_instructions
+from app.ai.prompts import DataFramer, interpreter_instructions, spec_update_instructions
 from app.core.config import settings
 from app.core.errors import ConflictError
 from app.core.timing import timed
@@ -43,6 +44,9 @@ from app.services.style_analysis import StyleAnalysisService
 # Where the assessment's envelope keeps the question plan the professor works on (see question_plan.py).
 QUESTION_PLAN_KEY = "question_plan"
 SPEC_ENVELOPE_VERSION = 1
+# Set when the professor edits the brief: the structured spec was written with the previous brief and is
+# brought in line with the edited one before anything uses it (see update_spec_to_brief).
+BRIEF_EDITED_KEY = "brief_edited_at"
 
 
 def documents_signature(documents: list[DocumentRecord]) -> list[dict[str, Any]]:
@@ -232,8 +236,12 @@ class PromptInterpreterService:
             "exam_projects",
             {
                 "enhanced_prompt": enhanced_prompt.strip(),
-                # A question plan made from the old prompt no longer applies (see question_plan.py).
-                "exam_spec": {key: value for key, value in record.exam_spec.items() if key != QUESTION_PLAN_KEY},
+                # A question plan made from the old prompt no longer applies (see question_plan.py), and the
+                # structured spec must follow the edited prompt before it is used (update_spec_to_brief).
+                "exam_spec": {
+                    **{key: value for key, value in record.exam_spec.items() if key != QUESTION_PLAN_KEY},
+                    BRIEF_EDITED_KEY: datetime.now(UTC).isoformat(),
+                },
                 # An edited prompt needs approving again (a stale one stays stale).
                 "spec_status": "stale" if record.spec_status == "stale" else "draft",
                 "spec_approved_at": None,
@@ -241,6 +249,67 @@ class PromptInterpreterService:
             filters=[("id", "eq", assessment_id), ("professor_id", "eq", self.db.professor_id)],
             columns="id",
         )
+
+    async def update_spec_to_brief(self, record: AssessmentRecord) -> AssessmentRecord:
+        """After the professor edited the brief, rewrites the structured spec to say what the edited brief says
+        (the professor's settings still win), so the plan, the questions and every check follow one set of
+        requirements. Nothing happens when the brief wasn't edited. The result is saved only if the brief
+        wasn't edited again (or interpreted anew) meanwhile."""
+        envelope = record.exam_spec or {}
+        if not envelope.get(BRIEF_EDITED_KEY) or not envelope.get("spec"):
+            return record
+        brief = record.enhanced_prompt or ""
+        current = ExamSpec.model_validate(envelope["spec"])
+        framer = DataFramer()
+        async with timed("update_spec_to_brief", self.usage):
+            updated = await self.ai.parse(
+                purpose="update_spec_to_brief",
+                instructions=spec_update_instructions(framer),
+                input="\n\n".join(
+                    [
+                        render_settings(record),
+                        "THE EXAMSPEC, AS WRITTEN WITH THE PREVIOUS BRIEF (application data)\n"
+                        + json.dumps(current.model_dump(), indent=1),
+                        "THE EDITED BRIEF (the professor's own words; it replaces the previous brief)\n" + brief,
+                        "Return the updated ExamSpec now.",
+                    ]
+                ),
+                schema=ExamSpec,
+                effort="medium",
+                verbosity="low",
+                max_output_tokens=16_000,
+                validate=lambda spec: spec_problems(spec, record),
+                usage=self.usage,
+            )
+        spec = apply_professor_settings(updated, record)
+
+        latest = await self.db.select_one(
+            "exam_projects",
+            columns="enhanced_prompt, exam_spec, updated_at",
+            filters=[("id", "eq", record.id), ("professor_id", "eq", self.db.professor_id)],
+        )
+        latest_envelope = (latest or {}).get("exam_spec") or {}
+        if (
+            latest is None
+            or latest.get("enhanced_prompt") != record.enhanced_prompt
+            or latest_envelope.get(BRIEF_EDITED_KEY) != envelope[BRIEF_EDITED_KEY]
+        ):
+            # Edited again (or interpreted anew) meanwhile: that version is brought in line when it is used.
+            return await self.context.get_assessment(record.id)
+        saved = {key: value for key, value in latest_envelope.items() if key != BRIEF_EDITED_KEY}
+        saved["spec"] = spec.model_dump()
+        saved["spec_updated_to_brief_at"] = datetime.now(UTC).isoformat()
+        await self.db.update(
+            "exam_projects",
+            {"exam_spec": saved},
+            filters=[
+                ("id", "eq", record.id),
+                ("updated_at", "eq", latest["updated_at"]),
+                ("professor_id", "eq", self.db.professor_id),
+            ],
+            columns="id",
+        )
+        return await self.context.get_assessment(record.id)
 
     async def approve(self, assessment_id: str) -> None:
         record = await self.context.get_assessment(assessment_id)
@@ -301,9 +370,14 @@ class PromptInterpreterService:
 
 def _interpretation_problems(output: InterpretationOutput, record: AssessmentRecord) -> list[str]:
     problems: list[str] = []
-    spec = output.exam_spec
     if len(output.enhanced_prompt.strip()) < 60:
         problems.append("enhanced_prompt is too short to guide an exam author; write a complete brief.")
+    return problems + spec_problems(output.exam_spec, record)
+
+
+def spec_problems(spec: ExamSpec, record: AssessmentRecord) -> list[str]:
+    """What makes an ExamSpec unusable, whichever step wrote it."""
+    problems: list[str] = []
     if spec.question_format and spec.question_format.mcq_percent + spec.question_format.subjective_percent != 100:
         problems.append("question_format percentages must add up to 100.")
     if spec.difficulty and spec.difficulty.easy_percent + spec.difficulty.medium_percent + spec.difficulty.hard_percent != 100:

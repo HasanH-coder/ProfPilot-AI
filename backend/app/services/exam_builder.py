@@ -237,7 +237,8 @@ class ExamBuilderService:
     async def _tool_generate_next_question(self, exam: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
         # Only what one new question needs: the stored plan context and the exam so far.
         ctx, full = await asyncio.gather(
-            load_generation_context(self.db, exam["exam_project_id"], require_approved=False), self.store.load(exam["id"])
+            load_generation_context(self.db, exam["exam_project_id"], require_approved=False, exam=exam),
+            self.store.load(exam["id"]),
         )
         row = await ExamGenerationService(self.db, self.ai, self.usage).generate_one(
             ctx,
@@ -297,7 +298,7 @@ class ExamBuilderService:
 
     async def _tool_review_question(self, exam: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
         row, number = await self._question_by_number(exam, arguments)
-        ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False)
+        ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False, exam=exam)
         framer = DataFramer()
         result = await self.ai.parse(
             purpose="review_question",
@@ -444,7 +445,7 @@ async def start_finish_job(db: Database, ai: OpenAIService, exam: dict[str, Any]
 
     async def work(run: RunContext) -> None:
         usage = run.usage
-        ctx = await load_generation_context(db, exam["exam_project_id"], require_approved=False)
+        ctx = await load_generation_context(db, exam["exam_project_id"], require_approved=False, exam=exam)
         store = ExamStore(db)
         full = await store.load(exam["id"])
         if len(full.versions) > 1:

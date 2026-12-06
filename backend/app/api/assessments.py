@@ -18,6 +18,7 @@ from app.api.deps import get_ai, get_db
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.core.timing import timed
 from app.db.supabase import Database
+from app.schemas.ai import ExamSpec
 from app.schemas.api import (
     AiStatusOut,
     CreateExamIn,
@@ -666,6 +667,9 @@ async def create_exam(
                 if any(not is_stale(run) for run in running):
                     raise ConflictError("This exam is still being generated.", code="job_running")
             await store.delete_exam(existing["id"])
+        # The exam keeps the requirements it is written from: the spec as the (possibly edited) brief says.
+        record = await interpreter.update_spec_to_brief(record)
+        spec = ExamSpec.model_validate(record.exam_spec["spec"]) if record.exam_spec else spec
         envelope = record.exam_spec or {}
         exam = await store.create_exam(
             record.id,

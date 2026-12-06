@@ -559,6 +559,23 @@ def interpreter_instructions(framer: DataFramer) -> str:
     )
 
 
+def spec_update_instructions(framer: DataFramer) -> str:
+    """After the professor edits the brief: the structured spec is brought in line with it."""
+    return preamble(
+        framer,
+        "TASK. The professor edited the brief (enhanced prompt) that the ExamSpec below was written with. "
+        "Return the ExamSpec updated so it says exactly what the EDITED BRIEF says. Change only what the "
+        "edit changed (e.g. a different duration, question count, total marks, sections, coverage, "
+        "constraints or instructions); copy every other field exactly as it is. Never add requirements "
+        "the edited brief doesn't state.",
+        "PROVENANCE. A value the professor changed or added by editing the brief is 'professor'; every "
+        "unchanged value keeps its provenance.",
+        "SETTINGS ARE BINDING. The professor's settings below win over the brief: copy them exactly. If the "
+        "edited brief contradicts a setting, keep the setting and add a warning that names the conflict "
+        "and how to resolve it (change the setting, or the brief). Splits must add up to 100.",
+    )
+
+
 # -----------------------------------------------------------------------------
 # Exam planning and generation
 # -----------------------------------------------------------------------------
