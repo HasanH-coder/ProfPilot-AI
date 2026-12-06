@@ -61,6 +61,8 @@ class StyleAnalysisService:
                 text = text[:per_exam] + "\n[…the rest of this exam was omitted for length…]"
             blocks.append(framer.block("previous_exam", f'"{doc.original_name}"', text))
 
+        # Routine reading: the light model. The profile records the model that made it.
+        model = settings.light_model
         profile = await self.ai.parse(
             purpose="analyze_previous_exams",
             instructions=style_instructions(framer),
@@ -70,14 +72,14 @@ class StyleAnalysisService:
             verbosity="low",
             max_output_tokens=20_000,
             usage=self.usage,
-            model=settings.light_model,
+            model=model,
         )
         profile.exams_analyzed = len(exams)
         values = {
             "source_hash": source_hash,
             "source_document_ids": [doc.id for doc in exams],
             "profile": profile.model_dump(),
-            "model": settings.reasoning_model,
+            "model": model,
         }
         if existing:
             await self.db.update(

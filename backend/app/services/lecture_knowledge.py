@@ -56,6 +56,13 @@ KNOWLEDGE_VERSION = 1
 # for a complete, unhurried answer.
 _SEGMENT_CHARS = 24_000
 _SEGMENT_OUTPUT_TOKENS = 16_000
+
+
+def knowledge_model() -> str:
+    """The model that reads lectures (routine work: the light model). A profile records it as its maker."""
+    return settings.light_model
+
+
 # Rough sizes for the cost estimate shown before a build (not a guarantee).
 _INSTRUCTION_TOKENS = 1_800
 # Output includes reasoning: a one-section, 39-page lecture used about 10k output tokens in all.
@@ -558,7 +565,7 @@ class LectureKnowledgeService:
                 **base,
                 "status": "ready",
                 "built_at": datetime.now(UTC).isoformat(),
-                "model": settings.reasoning_model,
+                "model": knowledge_model(),
                 "title": synthesis.title,
                 "overview": synthesis.overview,
                 "sections": synthesis.sections,
@@ -631,7 +638,7 @@ class LectureKnowledgeService:
             max_output_tokens=_SEGMENT_OUTPUT_TOKENS,
             validate=validate,
             usage=self.usage,
-            model=settings.light_model,
+            model=knowledge_model(),
         )
 
     async def _synthesize(self, framer: DataFramer, document: DocumentRecord, topics: list[dict[str, Any]]) -> LectureSynthesis:
@@ -650,7 +657,7 @@ class LectureKnowledgeService:
             verbosity="low",
             max_output_tokens=8_000,
             usage=self.usage,
-            model=settings.light_model,
+            model=knowledge_model(),
         )
 
     def _usage_since(self, before: tuple[int, int, int]) -> dict[str, int]:
