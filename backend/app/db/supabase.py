@@ -37,6 +37,13 @@ Order = tuple[str, str]
 
 _OPERATORS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "is", "cs"}
 
+# Columns that identify a row, so a result read in pages has one fixed order (no row is skipped or read
+# twice between pages). Every table not listed has an `id` primary key.
+_ROW_KEYS: dict[str, tuple[str, ...]] = {
+    "assessment_documents": ("exam_project_id", "document_id"),
+    "professor_preferences": ("professor_id",),
+}
+
 
 class Database(Protocol):
     """What services need from the database, as the signed-in professor."""
@@ -123,11 +130,31 @@ class SupabaseDatabase:
         order: Sequence[Order] = (),
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
+        """Every matching row (or the first `limit`). PostgREST returns at most max_rows rows per request
+        and says nothing when it stops there, so a larger result is read in pages, in a fixed order."""
+        page = settings.supabase_page_size
+        if limit is not None and limit <= page:
+            return await self._select_page(table, columns, filters, order, limit=limit, offset=0)
+        ordered = {column for column, _ in order}
+        stable = [*order, *((key, "asc") for key in _ROW_KEYS.get(table, ("id",)) if key not in ordered)]
+        rows: list[dict[str, Any]] = []
+        while limit is None or len(rows) < limit:
+            size = page if limit is None else min(page, limit - len(rows))
+            batch = await self._select_page(table, columns, filters, stable, limit=size, offset=len(rows))
+            rows.extend(batch)
+            if len(batch) < size:
+                break
+        return rows
+
+    async def _select_page(
+        self, table: str, columns: str, filters: Sequence[Filter], order: Sequence[Order], *, limit: int, offset: int
+    ) -> list[dict[str, Any]]:
         params = [("select", columns), *_filter_params(filters)]
         if order:
             params.append(("order", ",".join(f"{column}.{direction}" for column, direction in order)))
-        if limit is not None:
-            params.append(("limit", str(limit)))
+        params.append(("limit", str(limit)))
+        if offset:
+            params.append(("offset", str(offset)))
         response = await self._request("GET", f"/rest/v1/{table}", params=params)
         return response.json()
 

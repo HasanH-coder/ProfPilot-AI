@@ -3,7 +3,7 @@
 from functools import cached_property
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The backend/ folder (this file is backend/app/core/config.py).
@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     # everything it reads or writes. No secret or service_role key is used.
     supabase_url: str = ""
     supabase_publishable_key: str = ""
+    # Rows asked for per request when a read pages through a large result. Must not exceed the project's
+    # PostgREST max_rows (Supabase's default, and supabase/config.toml, is 1000): a smaller page only
+    # means more requests, a larger one would silently cut results short.
+    supabase_page_size: int = Field(default=1000, ge=1)
 
     # --- OpenAI -------------------------------------------------------------
     # Server-only. SecretStr keeps the key out of logs, reprs and error messages.
