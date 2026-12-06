@@ -11,6 +11,7 @@ with Symbol and an optional system Unicode font for additional characters.
 import io
 import os
 import re
+import threading
 import unicodedata
 import zipfile
 from dataclasses import dataclass
@@ -66,6 +67,7 @@ _FALLBACK_CANDIDATES = [
 ]
 _fallback_registered: bool | None = None
 _fallback_chars: set[int] = set()
+_fallback_lock = threading.Lock()
 
 INK = colors.black
 MUTED = colors.HexColor("#5c5c5c")
@@ -94,19 +96,24 @@ class _PageSizedQuestion(KeepTogether):
 
 def _fallback_font() -> bool:
     global _fallback_registered, _fallback_chars
-    if _fallback_registered is None:
-        _fallback_registered = False
+    if _fallback_registered is not None:
+        return _fallback_registered
+    with _fallback_lock:  # exports are made in worker threads: the font is registered once
+        if _fallback_registered is not None:
+            return _fallback_registered
+        found = False
         for path in _FALLBACK_CANDIDATES:
             if path and os.path.isfile(path):
                 try:
                     font = TTFont(_FALLBACK_FONT, path)
                     pdfmetrics.registerFont(font)
                     _fallback_chars = set(font.face.charToGlyph)
-                    _fallback_registered = True
+                    found = True
                     break
                 except Exception:
                     continue
-    return _fallback_registered
+        _fallback_registered = found  # set last: another thread reads it without the lock
+        return found
 
 
 def _encodable(character: str, codec: str) -> bool:

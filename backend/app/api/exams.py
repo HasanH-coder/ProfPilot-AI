@@ -218,7 +218,11 @@ async def export_exam(
         if document and (document.get("mime_type") or "").startswith("image/"):
             figures[figure_id] = await db.download(BUCKET, document["storage_path"])
 
-    content, media_type, filename = PdfExportService().build_many(full, header, versions=versions, kinds=kinds, figures=figures)
+    # Laying out the PDFs (and zipping them) takes seconds for a long exam: done in a worker thread, so the
+    # API keeps answering everyone else meanwhile.
+    content, media_type, filename = await asyncio.to_thread(
+        PdfExportService().build_many, full, header, versions=versions, kinds=kinds, figures=figures
+    )
     return Response(
         content=content,
         media_type=media_type,

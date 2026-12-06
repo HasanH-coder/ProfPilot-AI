@@ -1,7 +1,11 @@
 """The final review gate before export."""
 
 import asyncio
+import time
+from concurrent.futures import ThreadPoolExecutor
 
+from app.services import pdf_export
+from app.services.pdf_export import PdfExportService
 from tests.helpers import auth
 from tests.test_revisions import ready_exam
 
@@ -40,6 +44,42 @@ def test_harmless_warnings_never_block_export(api, supabase, db_a):
     assert asked.status_code == 409 and "written before their question changed" in asked.json()["error"]["message"]
     assert api.get(f"/api/exams/{exam['id']}/export?kind=answer_key&version=B", headers=auth()).status_code == 200
     assert api.get(f"/api/exams/{exam['id']}/export?kind=answer_key&version=A&confirm=true", headers=auth()).status_code == 200
+
+
+def test_pdfs_are_made_off_the_event_loop(api, supabase, db_a, monkeypatch):
+    exam = ready_exam(api, supabase, db_a)
+    made_on: list[bool] = []
+    original = PdfExportService.build_many
+
+    def build_many(self, *args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            made_on.append(True)  # on the event loop: every other request would wait for it
+        except RuntimeError:
+            made_on.append(False)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(PdfExportService, "build_many", build_many)
+    reply = api.get(f"/api/exams/{exam['id']}/export?kind=both&version=all&confirm=true", headers=auth())
+    assert reply.status_code == 200 and reply.content[:2] == b"PK"
+    assert made_on == [False]
+
+
+def test_the_fallback_font_is_registered_once_when_exports_run_at_once(monkeypatch):
+    monkeypatch.setattr(pdf_export, "_fallback_registered", None)
+    registered: list[str] = []
+    real_register = pdf_export.pdfmetrics.registerFont
+
+    def register(font):
+        registered.append(font.fontName)
+        time.sleep(0.05)  # widen the window two threads would both pass through without the lock
+        return real_register(font)
+
+    monkeypatch.setattr(pdf_export.pdfmetrics, "registerFont", register)
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda _: pdf_export._fallback_font(), range(4)))
+    assert len(set(results)) == 1
+    assert len(registered) == (1 if results[0] else 0)
 
 
 def test_unknown_version_is_rejected(api, supabase, db_a):
