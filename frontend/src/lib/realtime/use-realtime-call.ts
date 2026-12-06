@@ -98,6 +98,9 @@ export function useRealtimeCall({ getClientSecret, onToolCall, onToolError, onTr
   const captions = useRef(new Map<string, TranscriptEntry>());
   const captionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const finished = useRef(new Set<string>());
+  // Which start is current. Ending the call (or leaving the page) moves it on, so a start still waiting
+  // for the microphone, the secret or OpenAI stops when it resumes instead of opening a call no one sees.
+  const attempt = useRef(0);
   // Latest callbacks, so a long call always uses the current form or exam.
   const callbacks = useRef({ onToolCall, onToolError, onTranscript, getClientSecret });
   useEffect(() => {
@@ -139,6 +142,7 @@ export function useRealtimeCall({ getClientSecret, onToolCall, onToolError, onTr
   }, []);
 
   const cleanUp = useCallback(() => {
+    attempt.current += 1; // a start still under way is over
     if (captionTimer.current) clearTimeout(captionTimer.current);
     captionTimer.current = null;
     captions.current.clear();
@@ -266,6 +270,10 @@ export function useRealtimeCall({ getClientSecret, onToolCall, onToolError, onTr
       return;
     }
 
+    const id = ++attempt.current;
+    // False once the call was ended (or the page left) while this start waited.
+    const current = () => attempt.current === id;
+
     setState("requesting_microphone");
     let stream: MediaStream;
     try {
@@ -273,6 +281,7 @@ export function useRealtimeCall({ getClientSecret, onToolCall, onToolError, onTr
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
     } catch (cause) {
+      if (!current()) return;
       const name = cause instanceof DOMException ? cause.name : "";
       setState("error");
       if (name === "NotAllowedError" || name === "SecurityError") {
@@ -285,11 +294,18 @@ export function useRealtimeCall({ getClientSecret, onToolCall, onToolError, onTr
       }
       return;
     }
+    if (!current()) {
+      // Ended while the browser asked for the microphone: let it go at once.
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
     microphone.current = stream;
 
     setState("connecting");
     try {
       const secret = await callbacks.current.getClientSecret();
+      // Ended meanwhile: cleaning up stopped the microphone; nothing else was opened.
+      if (!current()) return;
       const connection = new RTCPeerConnection();
       peer.current = connection;
 
@@ -305,6 +321,7 @@ export function useRealtimeCall({ getClientSecret, onToolCall, onToolError, onTr
       const events = connection.createDataChannel("oai-events");
       channel.current = events;
       events.onmessage = (message) => {
+        if (!current()) return;
         try {
           handleEvent(JSON.parse(String(message.data)) as ServerEvent);
         } catch (cause) {
@@ -313,12 +330,14 @@ export function useRealtimeCall({ getClientSecret, onToolCall, onToolError, onTr
         }
       };
       events.onopen = () => {
+        if (!current()) return;
         setState("connected");
         setConnectedAt(Date.now());
         // Let ProfPilot open the conversation.
         send({ type: "response.create" });
       };
       connection.onconnectionstatechange = () => {
+        if (!current()) return;
         if (connection.connectionState === "failed" || connection.connectionState === "disconnected") {
           cleanUp();
           setState("error");
@@ -334,8 +353,12 @@ export function useRealtimeCall({ getClientSecret, onToolCall, onToolError, onTr
         headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/sdp" },
       });
       if (!response.ok) throw new Error("The voice service refused the connection.");
-      await connection.setRemoteDescription({ type: "answer", sdp: await response.text() });
+      const answer = await response.text();
+      // Ended meanwhile: the connection was closed by cleaning up; it isn't answered.
+      if (!current()) return;
+      await connection.setRemoteDescription({ type: "answer", sdp: answer });
     } catch (cause) {
+      if (!current()) return; // ended meanwhile: already cleaned up, and no error to show
       cleanUp();
       setState("error");
       setError(

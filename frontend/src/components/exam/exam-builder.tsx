@@ -28,6 +28,7 @@ import type {
   RealtimeSecret,
   ToolResult,
 } from "@/lib/api/types";
+import { createTranscriptSaver } from "@/lib/realtime/transcript-saver";
 import { useRealtimeCall, useVoiceSupported } from "@/lib/realtime/use-realtime-call";
 import { cn } from "@/lib/utils";
 
@@ -297,6 +298,10 @@ const BuilderConversation = memo(function BuilderConversation({
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState<ConversationStatus | null>(null);
   const voiceSupported = useVoiceSupported();
+  // Lines of the call that couldn't be saved to the history (after a few tries): the page says so.
+  const [unsavedLines, setUnsavedLines] = useState(false);
+  // The call's finished lines are saved in the order they were said, a failed save tried again.
+  const [transcriptSaver] = useState(() => createTranscriptSaver({ onGiveUp: () => setUnsavedLines(true) }));
 
   useEffect(() => {
     let cancelled = false;
@@ -365,10 +370,12 @@ const BuilderConversation = memo(function BuilderConversation({
         createdAt: new Date().toISOString(),
       };
       setMessages((current) => [...current.filter((item) => item.id !== entry.id), message]);
-      void apiRequest(`/api/exams/${examId}/builder/transcript`, {
-        method: "POST",
-        body: { role: entry.role, content: entry.text },
-      }).catch(() => undefined);
+      void transcriptSaver.add(() =>
+        apiRequest(`/api/exams/${examId}/builder/transcript`, {
+          method: "POST",
+          body: { role: entry.role, content: entry.text },
+        }),
+      );
     },
   });
 
@@ -472,6 +479,11 @@ const BuilderConversation = memo(function BuilderConversation({
         emptyText="Start a call or type: “Let's start with question 1: a conceptual question on gradient descent.”"
         className="min-h-40 flex-1 max-lg:max-h-[60svh]"
       />
+      {unsavedLines && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Some lines of the call couldn&apos;t be saved to the conversation history. Your exam isn&apos;t affected.
+        </p>
+      )}
       <form onSubmit={handleSend} className="flex gap-2">
         <label htmlFor={inputId} className="sr-only">
           Message to ProfPilot
