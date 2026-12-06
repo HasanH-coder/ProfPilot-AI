@@ -72,7 +72,7 @@ from app.services.question_plan import (
 )
 from app.services.slides import reading_problems
 from app.services.source_preparation import settled
-from app.services.style_analysis import StyleAnalysisService
+from app.services.style_analysis import StyleAnalysisService, previous_exams
 
 logger = logging.getLogger("profpilot.api")
 
@@ -190,8 +190,10 @@ async def process_documents(
                 await DocumentIngestionService(db, ai, run.usage).process(doc)
         else:
             await DocumentIngestionService(db, ai, run.usage).process_pending(documents, retry_failed=body.retry_failed)
-        await run.stage("analyzing_previous_exams")
-        await StyleAnalysisService(db, ai, run.usage).ensure_profile(record.id, await context.list_documents(record.id))
+        documents = await context.list_documents(record.id)
+        if previous_exams(documents):  # said only when there are some
+            await run.stage("analyzing_previous_exams")
+        await StyleAnalysisService(db, ai, run.usage).ensure_profile(record.id, documents)
 
     run = await job_runner.start(db, assessment_id=record.id, kind="document_processing", work=work)
     return StartedRunOut(run=RunOut.model_validate(public_run(run)))

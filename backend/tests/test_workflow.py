@@ -271,3 +271,39 @@ def test_an_existing_exam_is_only_replaced_on_request(api, supabase, db_a):
     assert again.status_code == 409 and again.json()["error"]["code"] == "exam_exists"
     second = generate(api, assessment["id"], replace=True)
     assert second["id"] != first["id"]
+
+
+def test_previous_exams_are_said_to_be_analysed_only_when_there_are_some(api, supabase, db_a, monkeypatch):
+    from app.services.jobs import RunContext
+
+    stages: list[str] = []
+    record = RunContext.stage
+
+    async def recorded(self, name: str) -> None:
+        stages.append(name)
+        await record(self, name)
+
+    monkeypatch.setattr(RunContext, "stage", recorded)
+    assessment = run(seed_assessment(db_a, **A_SETTINGS))
+    run(seed_document(supabase, db_a, assessment["id"]))
+
+    def improve() -> list[str]:
+        stages.clear()
+        started = api.post(f"/api/assessments/{assessment['id']}/interpretation", headers=auth())
+        assert wait_for_run(api, started.json()["run"]["id"])["status"] == "succeeded"
+        return list(stages)
+
+    def read_files() -> list[str]:
+        stages.clear()
+        started = api.post(f"/api/assessments/{assessment['id']}/documents/processing", json={}, headers=auth())
+        assert started.status_code == 202, started.text
+        assert wait_for_run(api, started.json()["run"]["id"])["status"] == "succeeded"
+        return list(stages)
+
+    # Lectures only: nothing is said about previous exams.
+    assert "reading_material" in (seen := improve()) and "analyzing_previous_exams" not in seen
+    assert "analyzing_previous_exams" not in read_files()
+    # With a previous exam, it is analysed and the professor is told so.
+    run(seed_document(supabase, db_a, assessment["id"], name="Midterm 2025.pdf", category="previous_exam"))
+    assert "analyzing_previous_exams" in read_files()
+    assert "analyzing_previous_exams" in improve()

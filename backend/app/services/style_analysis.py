@@ -22,6 +22,11 @@ _STYLE_BUDGET = 60_000
 _ANALYSIS_VERSION = "questions-v1"
 
 
+def previous_exams(documents: list[DocumentRecord]) -> list[DocumentRecord]:
+    """The previous exams there are to analyse (read and ready)."""
+    return [doc for doc in documents if doc.category == "previous_exam" and doc.processing_status == "ready"]
+
+
 class StyleAnalysisService:
     def __init__(self, db: Database, ai: OpenAIService, usage: Usage | None = None) -> None:
         self.db = db
@@ -29,7 +34,7 @@ class StyleAnalysisService:
         self.usage = usage or Usage()
 
     async def ensure_profile(self, assessment_id: str, documents: list[DocumentRecord]) -> StyleProfile | None:
-        exams = [doc for doc in documents if doc.category == "previous_exam" and doc.processing_status == "ready"]
+        exams = previous_exams(documents)
         context = AssessmentContextService(self.db)
         existing = await context.get_style_profile(assessment_id)
 

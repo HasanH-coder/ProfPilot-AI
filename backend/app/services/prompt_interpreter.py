@@ -42,7 +42,7 @@ from app.services.jobs import RunContext
 from app.services.lecture_knowledge import mapped_ids, render_inventory
 from app.services.slides import SlideIndex, ensure_page_words, render_all_slides
 from app.services.source_preparation import settled
-from app.services.style_analysis import StyleAnalysisService
+from app.services.style_analysis import StyleAnalysisService, previous_exams
 
 # Where the assessment's envelope keeps the question plan the professor works on (see question_plan.py).
 QUESTION_PLAN_KEY = "question_plan"
@@ -114,7 +114,7 @@ class PromptInterpreterService:
         await gather_limited(settings.max_files_read_at_once, [ingestion.prepare(doc) for doc in unsettled])
         await ensure_page_words(self.db, documents)
 
-        if run:
+        if run and previous_exams(documents):  # said only when there are some
             await run.stage("analyzing_previous_exams")
         style = await StyleAnalysisService(self.db, self.ai, self.usage).ensure_profile(assessment_id, documents)
         preferences = await self.context.get_preferences()
