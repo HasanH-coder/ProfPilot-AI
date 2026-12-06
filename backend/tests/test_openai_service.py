@@ -87,11 +87,13 @@ async def test_business_rule_problems_are_fed_back_once():
 
 
 @pytest.mark.anyio
-async def test_invalid_output_is_never_returned():
+async def test_invalid_output_is_never_returned(caplog):
     ai, _ = service(response(Answer(total=1)), response(Answer(total=2)))
-    with pytest.raises(AIServiceError) as error:
+    with caplog.at_level("INFO", logger="profpilot.ai"), pytest.raises(AIServiceError) as error:
         await ai.parse(purpose="t", instructions="i", input="x", schema=Answer, validate=lambda a: ["still wrong"])
     assert error.value.code == "ai_invalid_output"
+    # Which rules failed is logged, so an answer that never passes can be diagnosed from the server log.
+    assert "still wrong" in caplog.text
 
 
 @pytest.mark.anyio

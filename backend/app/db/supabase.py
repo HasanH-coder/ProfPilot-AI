@@ -302,6 +302,9 @@ def _translate_error(response: httpx2.Response, *, storage: bool) -> AppError:
     if code == "23505":
         return ConflictError("This already exists.")
     if code in {"23514", "23502", "22P02", "22023", "22003", "22001"}:
+        # Which rule refused it (e.g. the check constraint's name), so a write the API itself makes, such as
+        # saving an AI-written question, can be diagnosed. The message, not the row ("details") it holds.
+        logger.warning("Database refused a value: %s %s", code, str(body.get("message") or "")[:300])
         return InvalidInputError()
     if code == "PGRST116":
         return NotFoundError()

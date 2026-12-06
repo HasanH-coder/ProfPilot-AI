@@ -30,7 +30,14 @@ from typing import Any
 import pydantic
 
 from app.ai.openai_service import Effort, OpenAIService, Usage, gather_limited, get_openai_service
-from app.ai.prompts import DataFramer, choice_ids, generator_instructions, planner_instructions, variant_instructions
+from app.ai.prompts import (
+    NO_COURSE_MATERIAL,
+    DataFramer,
+    choice_ids,
+    generator_instructions,
+    planner_instructions,
+    variant_instructions,
+)
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, InvalidInputError
 from app.core.timing import timed
@@ -206,6 +213,9 @@ class GenerationContext:
                 if attachments
                 else "IMAGE ATTACHMENTS: none."
             ),
+            # Planning, writing, versions and revisions alike: without it, a plan that says to wait for material
+            # left the writer returning no question at all.
+            "" if self.has_course_material else NO_COURSE_MATERIAL,
         ]
 
 
@@ -1176,12 +1186,6 @@ class ExamGenerationService:
             render_slides(pages, slides, framer),
             render_excerpts(excerpts, framer),
             render_topics(refs, ctx.documents, ctx.knowledge, framer),
-            (
-                ""
-                if ctx.has_course_material
-                else "NOTE: no course material was uploaded. Use general knowledge appropriate to the course and "
-                "add a warning that the questions are not grounded in uploaded material."
-            ),
             "WRITE THESE QUESTIONS NOW (exactly as planned)\n" + "\n".join(targets),
         ]
         batch_result = await self.ai.parse_with_files(

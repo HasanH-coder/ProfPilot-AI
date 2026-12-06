@@ -200,7 +200,15 @@ class OpenAIService:
             problems = validate(parsed) if validate else []
             if not problems:
                 return parsed
-            logger.info("%s: %d rule problem(s), attempt %s", purpose, len(problems), attempt + 1)
+            # The problems themselves, so a reply that never passes can be diagnosed. They're ProfPilot's own
+            # rule messages (a question number and what's wrong), never the professor's material.
+            logger.info(
+                "%s: %d rule problem(s), attempt %s: %s",
+                purpose,
+                len(problems),
+                attempt + 1,
+                " | ".join(problems[:10])[:2000],
+            )
             last_problems = problems
             # Requests are stateless (store=False). The repair needs the answer it
             # is correcting, not just a reference to a reply the model can't see.

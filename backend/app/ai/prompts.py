@@ -205,13 +205,27 @@ GROUNDING = (
     "is correct and related. Standard prerequisites of the course (basic arithmetic and algebra, "
     "reading a table or a graph) and everyday situations may be used as tools, but what a question "
     "tests always comes from the lectures; a new scenario is fine when it is answered entirely with "
-    "what the lectures teach. If the material is missing or too thin for what is asked, say so in a warning instead of "
-    "inventing content. Refer to the material by file name and pages (or slides) and, where given, lecture "
+    "what the lectures teach. If the material is too thin for what is asked, say so in a warning instead of "
+    "inventing content. When no course material at all was uploaded or selected, the professor chose to go ahead "
+    "without it: use standard, widely taught content of the course on the topics the professor named, keep to what "
+    "they described, and say once in a warning that the exam isn't grounded in uploaded material. Never defer, "
+    "refuse or leave a question as a placeholder for lack of material, and never tell anyone to wait for it before "
+    "writing. Refer to the material by file name and pages (or slides) and, where given, lecture "
     "topic ids: excerpt ids (S1, S2…) are numbered for one request only, so never use them anywhere "
     "except a question's source_excerpt_ids. A '[Figure on page N, read by ProfPilot: …]' block is "
     "ProfPilot's reading of a picture on that page (a diagram, chart, table, code or equation) and is "
     "part of the material. Students never see the slides: a question built on a figure states what it "
     "needs (the diagram's states, the code, the table's values) instead of referring to the figure."
+)
+
+# Given with the request (not the rules) when an assessment has no course material, so a brief or plan made
+# without it (which may say to wait for material) never stops the work.
+NO_COURSE_MATERIAL = (
+    "NO COURSE MATERIAL. No course material was uploaded or selected for this assessment: the professor chose "
+    "to go ahead without it. Use standard, widely taught content of this course on the topics the professor "
+    "named, keeping to what they described. Do the whole task now, even where the brief or the plan says to wait "
+    "for material or not to draft yet: plan or write every question asked for, never fewer and never a "
+    "placeholder. Add one warning that the questions are not grounded in uploaded material."
 )
 
 SLIDES_AVAILABLE = (

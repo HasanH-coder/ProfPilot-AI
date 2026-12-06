@@ -60,6 +60,26 @@ def finish(api, assessment_id: str, **body) -> dict:
     return api.get(f"/api/assessments/{assessment_id}/exam", headers=auth()).json()
 
 
+def test_without_course_material_the_planner_and_writer_are_told_to_go_ahead(api, supabase, db_a, ai):
+    """An assessment with no files: a brief or plan made without material said to wait for it, and the
+    writer then returned no question at all ("didn't pass ProfPilot's quality checks")."""
+    bare = run(seed_assessment(db_a, duration_minutes=90))
+    interpret_and_approve(api, bare["id"])
+    make_plan(api, bare["id"])
+    write(api, bare["id"], 1)
+    for purpose in ("plan_exam", "generate_questions"):
+        calls = ai.calls_for(purpose)
+        assert calls and all("NO COURSE MATERIAL" in call["input"] for call in calls), purpose
+    # The shared grounding rule says so too, for every step.
+    assert "never tell anyone to wait for it before writing" in generator_instructions(DataFramer())
+
+    ai.calls.clear()
+    with_files = approved(api, supabase, db_a)
+    make_plan(api, with_files)
+    write(api, with_files, 1)
+    assert not any("NO COURSE MATERIAL" in call["input"] for call in ai.calls)
+
+
 def edit_body(question: dict, **changes) -> dict:
     return {
         "type": question["type"],
