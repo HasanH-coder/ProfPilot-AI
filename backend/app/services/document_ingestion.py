@@ -50,6 +50,7 @@ from app.services.lecture_knowledge import (
     extracting,
     extraction_state,
     is_current,
+    page_texts,
     read_figure_pages,
 )
 from app.services.slides import copy_page_words, ensure_page_words, has_slides, save_page_words
@@ -254,9 +255,11 @@ class DocumentIngestionService:
         re-read is cleaned up by the next one. Raises AppError, changing nothing, if the file would
         need paid transcription or no longer matches what was read. Returns the number of chunks.
         """
-        data, parsed = await self._reparse(document)
         mine = [("document_id", "eq", document.id), ("professor_id", "eq", self.db.professor_id)]
-        stored = await self.db.select("document_chunks", columns="chunk_index, content", filters=mine)
+        stored = await self.db.select(
+            "document_chunks", columns="chunk_index, content, location_label", filters=mine, order=[("chunk_index", "asc")]
+        )
+        data, parsed = await self._reparse(document, stored)
         kept, todo, _more = plan_figures(parsed, stored)
         readings = dict(kept)
         if read_pictures and document.category == "course_material" and not has_slides(document) and todo:
@@ -288,11 +291,11 @@ class DocumentIngestionService:
         )
         return len(rows)
 
-    async def _reparse(self, document: DocumentRecord) -> tuple[bytes, ParsedDocument]:
-        """The stored file and its text, parsed again with the current parser.
+    async def _reparse(self, document: DocumentRecord, stored: list[dict[str, Any]]) -> tuple[bytes, ParsedDocument]:
+        """The stored file and its text (`stored`: its chunks, in order), parsed again with the current parser.
 
-        Raises AppError if the file no longer matches what was read, or reading it again
-        would repeat a paid transcription.
+        Raises AppError if the file no longer matches what was read, or reading it again would lose
+        (or repeat) a paid transcription.
         """
         mime = (document.mime_type or "").lower()
         data = await self.db.download(BUCKET, document.storage_path)
@@ -302,7 +305,7 @@ class DocumentIngestionService:
             parsed = await asyncio.to_thread(parse_document, data, mime)
         except DocumentParseError as error:
             raise AppError(str(error)) from error
-        if _scanned_pages(parsed, mime):
+        if mime == PDF and _keeps_transcription(parsed, stored):
             raise AppError(
                 "Part of this file was transcribed by AI when it was read. Re-reading it would repeat that paid "
                 "transcription, so it wasn't changed."
@@ -317,10 +320,13 @@ class DocumentIngestionService:
         parsed = await asyncio.to_thread(parse_document, data, mime)
         pages = _scanned_pages(parsed, mime)
         if pages:
-            # Mostly scanned: transcribe the pages that have no text layer (with their pictures).
+            # Scanned pages: their words are only in the picture, so they're transcribed (with their pictures).
             transcribed = await self._transcribe_pdf_pages(document, data, pages)
             parsed.units = sorted([*parsed.units, *transcribed], key=lambda unit: unit.page_start or 0)
-            parsed.figures = [spot for spot in parsed.figures if spot.number not in parsed.pages_without_text]
+            parsed.figures = [spot for spot in parsed.figures if spot.number not in pages]
+        if (left := len(_scan_candidates(parsed)) - len(pages)) > 0:
+            # Over the per-file limit: their content isn't in the text (a lecture's coverage lists every such page).
+            logger.info("Document %s: %d scanned page(s) over the transcription limit", document.id, left)
         if document.category == "course_material" and not has_slides(document) and parsed.figures:
             # A PowerPoint lecture's slides can't be shown to the AI later (they aren't rendered as
             # images), so its diagrams, charts, tables and code are read now. A PDF's are seen as
@@ -447,13 +453,37 @@ class DocumentIngestionService:
         )
 
 
+def _mostly_scanned(parsed: ParsedDocument) -> bool:
+    return bool(parsed.pages_without_text and parsed.page_count) and len(parsed.pages_without_text) >= max(
+        1, (parsed.page_count or 0) // 2
+    )
+
+
 def _scanned_pages(parsed: ParsedDocument, mime: str) -> list[int]:
-    """The pages to transcribe with AI: those without a text layer, when a PDF is mostly scanned."""
-    if mime != PDF or not parsed.pages_without_text or not parsed.page_count:
+    """The pages to transcribe with AI, at most MAX_OCR_PAGES of them: every page without a text layer when a
+    PDF is mostly scanned; otherwise the scans among them (a picture covering most of a page with no text),
+    so a few scanned pages in a typed PDF aren't silently skipped. Blank, divider and title pages of a
+    typed PDF aren't paid for."""
+    if mime != PDF or not parsed.page_count:
         return []
-    if len(parsed.pages_without_text) < max(1, parsed.page_count // 2):
-        return []
-    return parsed.pages_without_text[: settings.max_ocr_pages]
+    return _scan_candidates(parsed)[: settings.max_ocr_pages]
+
+
+def _scan_candidates(parsed: ParsedDocument) -> list[int]:
+    return parsed.pages_without_text if _mostly_scanned(parsed) else parsed.scanned_pages
+
+
+def _keeps_transcription(parsed: ParsedDocument, stored: list[dict[str, Any]]) -> bool:
+    """Whether the stored text has words for a page the PDF itself has none for: an AI transcription, which
+    re-reading the file would lose (and transcribing again costs money, so it isn't done unasked). Text read
+    before page markers can't be told apart page by page: such a file was transcribed when mostly scanned."""
+    blank = set(parsed.pages_without_text)
+    if not blank:
+        return False
+    if extraction_state(stored) == "legacy":
+        return _mostly_scanned(parsed)
+    texts = page_texts(stored)
+    return any(texts[number].strip() for number in blank & texts.keys())
 
 
 def _trim_units(units: list[TextUnit], limit: int) -> list[TextUnit]:

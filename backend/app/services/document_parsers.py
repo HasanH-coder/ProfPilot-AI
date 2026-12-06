@@ -22,6 +22,8 @@ IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
 
 # A PDF page with less text than this is treated as having no text layer.
 _MIN_PAGE_CHARACTERS = 25
+# A page without a text layer is a scan when one picture (not the slide template) covers at least this much of it.
+_SCAN_MIN_AREA = 0.5
 
 # A picture is worth reading when it may carry course content: it covers at least this share of
 # its page; or it's a strip (an equation, a line of code, a timeline) at least this long relative
@@ -90,8 +92,11 @@ class FigureSpot:
 class ParsedDocument:
     units: list[TextUnit]
     page_count: int | None = None
-    # PDF pages (1-based) that have no text layer and should be transcribed.
+    # PDF pages (1-based) that have no text layer.
     pages_without_text: list[int] = field(default_factory=list)
+    # Those of them that are scans (a picture covers most of the page): their words are only in the picture.
+    # Blank, divider and title pages aren't.
+    scanned_pages: list[int] = field(default_factory=list)
     # Pages or slides whose pictures may carry content, in order. Each has a "not in the
     # extracted text" marker in its text until the pictures are read.
     figures: list[FigureSpot] = field(default_factory=list)
@@ -142,6 +147,7 @@ def parse_pdf(data: bytes) -> ParsedDocument:
 
     units: list[TextUnit] = []
     without_text: list[int] = []
+    scanned: list[int] = []
     figures: list[FigureSpot] = []
     page_texts: dict[int, str] = {}
     keys: dict[int, object] = {}
@@ -160,13 +166,20 @@ def parse_pdf(data: bytes) -> ParsedDocument:
             figures.append(FigureSpot(number=number, kind="Page", text=text, pictures=content))
         if len(text) < _MIN_PAGE_CHARACTERS:
             without_text.append(number)
+            if any(picture.area >= _SCAN_MIN_AREA and picture.key not in template for picture in pictures[number - 1]):
+                scanned.append(number)
             continue
         if content:
             # Pictures aren't text: say so, so their content is never assumed to be covered (until read).
             text = f"{text}\n{figure_marker('page', number, len(content))}"
         units.append(TextUnit(text=text, page_start=number, page_end=number, kind="Page"))
     return ParsedDocument(
-        units=units, page_count=len(pages), pages_without_text=without_text, figures=figures, page_texts=page_texts
+        units=units,
+        page_count=len(pages),
+        pages_without_text=without_text,
+        scanned_pages=scanned,
+        figures=figures,
+        page_texts=page_texts,
     )
 
 
