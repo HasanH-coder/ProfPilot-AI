@@ -120,6 +120,20 @@ def _formula_problems(ctx: GenerationContext, rows: list[dict[str, Any]], batch:
     )
 
 
+def incomplete_message(counts: dict[str, int]) -> str:
+    """What the professor reads when not every key asked for was written."""
+    missing = counts["attempted"] - counts["written"]
+    reasons = []
+    if counts["failed"]:
+        reasons.append(f"{counts['failed']} couldn't be written")
+    if counts["skipped"]:
+        reasons.append(f"{counts['skipped']} weren't saved because the question changed while its key was being written")
+    return (
+        f"{missing} of {counts['attempted']} answer key(s) weren't written ({'; '.join(reasons)}). "
+        f"The {counts['written']} written are kept: press Generate all answer keys again to write the rest."
+    )
+
+
 def _effort(rows: list[dict[str, Any]]) -> Any:
     return max((question_effort(row["type"], row["difficulty"]) for row in rows), key=_EFFORTS.index)
 
@@ -153,11 +167,16 @@ class AnswerKeyService:
 
     async def write_missing(self, exam_id: str, run: RunContext | None = None) -> dict[str, int]:
         """Writes the key of every question, in every version, that has none or an out-of-date one. Up-to-date
-        keys are kept. Each batch is saved as soon as it is written, so the page shows the keys as they come."""
+        keys are kept. Each batch is saved as soon as it is written, so the page shows the keys as they come.
+
+        Every key asked for is accounted for: written, failed (the AI couldn't write it) or skipped (its
+        question changed, or was removed, while it was written: the key would answer the old wording). Unless
+        every one was written, the job fails with the counts, keeping what was written, so the professor
+        knows to write the rest; those questions still need their keys, so writing again picks them up."""
         full = await self.store.load(exam_id)
         rows = [row for version in full.versions for row in full.version_questions(version["id"]) if needs_key(row)]
         if not rows:
-            return {"written": 0, "failed": 0}
+            return {"attempted": 0, "written": 0, "failed": 0, "skipped": 0}
         ctx = await load_generation_context(self.db, full.exam["exam_project_id"], require_approved=False, exam=full.exam)
         batches = [rows[index : index + _BATCH_SIZE] for index in range(0, len(rows), _BATCH_SIZE)]
         failed = 0
@@ -176,13 +195,11 @@ class AnswerKeyService:
             return len(saved)
 
         written = sum(await gather_limited(settings.max_concurrent_generation_calls, [write(batch) for batch in batches]))
-        if failed:
-            raise AppError(
-                f"{failed} answer key(s) couldn't be written. The {written} written are kept: press Generate all "
-                "answer keys again to write the rest.",
-                code="answer_keys_incomplete",
-            )
-        return {"written": written, "failed": 0}
+        counts = {"attempted": len(rows), "written": written, "failed": failed, "skipped": len(rows) - written - failed}
+        if written < len(rows):
+            logger.info("Answer keys for exam %s: %s", exam_id, counts)
+            raise AppError(incomplete_message(counts), code="answer_keys_incomplete")
+        return counts
 
     async def _write(
         self, ctx: GenerationContext, full: FullExam, rows: list[dict[str, Any]]

@@ -8,7 +8,9 @@ import io
 from pypdf import PdfReader
 
 from app.ai.prompts import DataFramer, answer_key_instructions, generator_instructions
-from tests.helpers import auth
+from app.core.errors import AIServiceError
+from app.services.answer_keys import incomplete_message
+from tests.helpers import auth, wait_for_run
 from tests.model import well_behaved_keys
 from tests.test_revisions import ready_exam, version_a, write_all_keys
 
@@ -138,6 +140,57 @@ def test_a_key_is_not_saved_for_a_question_that_changed_while_it_was_written(api
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "question_changed"
     saved = api.get(f"/api/exams/{exam['id']}", headers=auth()).json()
     assert not next(q for q in saved["questions"] if q["id"] == target["id"])["hasAnswerKey"]
+
+
+def test_writing_all_keys_reports_keys_skipped_because_their_question_changed(api, supabase, db_a, ai):
+    exam = ready_exam(api, supabase, db_a, keys=False, number_of_versions=1)
+    questions = version_a(exam)
+    target = questions[0]
+    once = []
+
+    def edited_meanwhile(call):
+        if not once and target["prompt"] in call["input"]:
+            once.append(True)
+            row = next(r for r in supabase.tables["exam_questions"] if r["id"] == target["id"])
+            row["prompt"], row["updated_at"] = "Changed while the keys were written.", "2099-01-01T00:00:00+00:00"
+        return well_behaved_keys(call)
+
+    ai.on("write_answer_keys", edited_meanwhile)
+    started = api.post(f"/api/exams/{exam['id']}/answer-keys", headers=auth())
+    finished = wait_for_run(api, started.json()["run"]["id"])
+    # Not "succeeded": one key asked for wasn't saved, and the professor is told so, with the counts.
+    assert finished["status"] == "failed"
+    assert finished["errorMessage"].startswith(f"1 of {len(questions)} answer key(s) weren't written")
+    assert "the question changed while its key was being written" in finished["errorMessage"]
+    assert f"The {len(questions) - 1} written are kept" in finished["errorMessage"]
+
+    # The others were kept; the changed question still needs its key, so writing again picks it up.
+    after = api.get(f"/api/exams/{exam['id']}", headers=auth()).json()["questions"]
+    assert [q["id"] for q in after if not q["hasAnswerKey"]] == [target["id"]]
+    ai.on("write_answer_keys", well_behaved_keys)
+    assert all(q["hasAnswerKey"] for q in write_all_keys(api, exam["id"])["questions"])
+
+
+def test_writing_all_keys_reports_keys_the_ai_could_not_write(api, supabase, db_a, ai):
+    exam = ready_exam(api, supabase, db_a, keys=False, number_of_versions=1)
+    total = len(version_a(exam))
+    calls: list[int] = []
+
+    def first_fails(call):
+        calls.append(1)
+        return AIServiceError("The AI is busy.") if len(calls) == 1 else well_behaved_keys(call)
+
+    ai.on("write_answer_keys", first_fails)
+    started = api.post(f"/api/exams/{exam['id']}/answer-keys", headers=auth())
+    finished = wait_for_run(api, started.json()["run"]["id"])
+    assert finished["status"] == "failed" and f"of {total} answer key(s) weren't written" in finished["errorMessage"]
+    assert "couldn't be written" in finished["errorMessage"] and "question changed" not in finished["errorMessage"]
+
+
+def test_the_message_counts_every_key_asked_for():
+    message = incomplete_message({"attempted": 10, "written": 6, "failed": 3, "skipped": 1})
+    assert message.startswith("4 of 10 answer key(s) weren't written (3 couldn't be written; 1 weren't saved")
+    assert "The 6 written are kept" in message
 
 
 def test_an_approved_question_gets_a_missing_key_but_keeps_an_up_to_date_one(api, supabase, db_a):
