@@ -129,11 +129,13 @@ class OpenAIService:
             [{"role": "user", "content": [{"type": "input_text", "text": input}]}] if isinstance(input, str) else list(input)
         )
         last_problems: list[str] = []
+        previous_answer: str | None = None
         for attempt in range(_REPAIR_ATTEMPTS + 1):
             attempt_input = messages
             if last_problems:
                 attempt_input = [
                     *messages,
+                    *([{"role": "assistant", "content": previous_answer}] if previous_answer is not None else []),
                     {
                         "role": "user",
                         "content": [
@@ -199,6 +201,9 @@ class OpenAIService:
                 return parsed
             logger.info("%s: %d rule problem(s), attempt %s", purpose, len(problems), attempt + 1)
             last_problems = problems
+            # Requests are stateless (store=False). The repair needs the answer it
+            # is correcting, not just a reference to a reply the model can't see.
+            previous_answer = parsed.model_dump_json()
 
         raise AIServiceError(
             "The AI's answer didn't pass ProfPilot's quality checks. Please try again.",

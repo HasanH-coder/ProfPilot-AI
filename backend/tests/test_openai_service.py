@@ -80,6 +80,10 @@ async def test_business_rule_problems_are_fed_back_once():
     assert result.total == 100
     feedback = responses.requests[1]["input"][-1]["content"][0]["text"]
     assert "The total must be 100." in feedback
+    repair_input = responses.requests[1]["input"]
+    assert repair_input[-2] == {"role": "assistant", "content": '{"total":90}'}
+    assert repair_input[0] == responses.requests[0]["input"][0]
+    assert responses.requests[1]["store"] is False
 
 
 @pytest.mark.anyio

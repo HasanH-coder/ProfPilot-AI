@@ -69,6 +69,7 @@ _extracting: set[str] = set()
 
 _ITEM_LISTS = ("concepts", "formulas", "examples", "visuals", "misconceptions", "bloom_opportunities")
 _RANGE = re.compile(r"^(Slide|Page)s? (\d+)(?:\s*[–-]\s*(\d+))?$")
+_CITATION_RANGE = re.compile(r"(Slide|Page)s?\s+(\d+)(?:\s*[-–—]\s*(\d+))?", re.IGNORECASE)
 
 
 def is_current(knowledge: dict[str, Any] | None, content_sha256: str | None) -> bool:
@@ -171,14 +172,44 @@ def _cited(result: SegmentKnowledge) -> set[str]:
 
 
 def segment_problems(result: SegmentKnowledge, allowed: set[str]) -> list[str]:
-    """Locations the model cited that this section doesn't contain (when it has labels at all)."""
+    """Canonicalise equivalent page citations; reject references outside this section.
+
+    The model can group real pages differently from the retrieval chunks. A range
+    is valid only when EVERY member is allowed, never just its endpoints. Store
+    canonical labels so downstream page matching doesn't need fuzzy comparisons.
+    Non-page labels (e.g. Word headings) must still match exactly.
+    """
     if not allowed:
         return []
+    for topic in result.topics:
+        for item in (topic, *(entry for name in _ITEM_LISTS for entry in getattr(topic, name))):
+            if not hasattr(item, "locations"):
+                continue
+            locations: list[str] = []
+            for label in item.locations:
+                canonical = _canonical_locations(label, allowed)
+                locations.extend(canonical if canonical is not None else [label])
+            item.locations = list(dict.fromkeys(locations))
     unknown = sorted(_cited(result) - allowed)
     if not unknown:
         return []
     shown = ", ".join(sorted(allowed, key=_location_order)[:60])
     return [f"These locations are not in this section: {', '.join(unknown[:20])}. Use only: {shown}."]
+
+
+def _canonical_locations(label: str, allowed: set[str]) -> list[str] | None:
+    if label in allowed:
+        return [label]
+    match = _CITATION_RANGE.fullmatch(label.strip())
+    if not match:
+        return None
+    kind = match.group(1).capitalize()
+    start, end = int(match.group(2)), int(match.group(3) or match.group(2))
+    # Bound expansion by the section size, including for malformed/huge model output.
+    if start < 1 or end < start or end - start + 1 > len(allowed):
+        return None
+    pages = [f"{kind} {number}" for number in range(start, end + 1)]
+    return pages if all(page in allowed for page in pages) else None
 
 
 def _location_order(label: str) -> tuple[int, str]:
@@ -571,6 +602,25 @@ class LectureKnowledgeService:
         header = f'LECTURE "{document.original_name}", section {index + 1} of {total}. ' + (
             f"Location labels in this section: {', '.join(sorted(allowed, key=_location_order))}." if allowed else ""
         )
+
+        def validate(result: SegmentKnowledge) -> list[str]:
+            problems = segment_problems(result, allowed)
+            if problems:
+                # Numeric labels only: identify the failing section without logging lecture content.
+                unknown = _cited(result) - allowed
+                numeric = sorted(label for label in unknown if _CITATION_RANGE.fullmatch(label.strip()))
+                logger.warning(
+                    "Lecture citation validation: document=%s section=%s/%s rejected_numeric=%r "
+                    "other_rejected=%s allowed_numeric=%r",
+                    document.id,
+                    index + 1,
+                    total,
+                    [label[:80] for label in numeric[:20]],
+                    len(unknown) - len(numeric),
+                    sorted(label for label in allowed if _RANGE.fullmatch(label))[:80],
+                )
+            return problems
+
         return await self.ai.parse(
             purpose="analyze_lecture_segment",
             instructions=lecture_segment_instructions(framer),
@@ -579,7 +629,7 @@ class LectureKnowledgeService:
             effort="low",
             verbosity="low",
             max_output_tokens=_SEGMENT_OUTPUT_TOKENS,
-            validate=lambda result: segment_problems(result, allowed),
+            validate=validate,
             usage=self.usage,
             model=settings.light_model,
         )

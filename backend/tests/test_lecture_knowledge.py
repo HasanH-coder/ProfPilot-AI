@@ -109,6 +109,77 @@ def test_invented_locations_are_sent_back_for_repair(supabase, db_a, ai):
     assert knowledge_of(db_a, source["id"])["status"] == "ready"
 
 
+@pytest.mark.parametrize("label", ["Pages 4–6", "Pages 4-6", "pages 4 — 6", "  PAGES 04–06  "])
+def test_equivalent_ranges_are_canonicalised_in_topics_and_nested_evidence(label):
+    # Use a full topic from the same handler as the ingestion tests.
+    result = segment_handler({"input": DataFramer().block("excerpt", "Page 4", "Learning rate controls updates.")})
+    topic = result.topics[0]
+    topic.locations = [label, "Page 4"]
+    for name in lecture_knowledge._ITEM_LISTS:
+        for item in getattr(topic, name):
+            if hasattr(item, "locations"):
+                item.locations = [label]
+    assert lecture_knowledge.segment_problems(result, {"Page 4", "Page 5", "Page 6"}) == []
+    assert topic.locations == ["Page 4", "Page 5", "Page 6"]
+    for item in [*topic.concepts, *topic.formulas, *topic.misconceptions]:
+        assert item.locations == ["Page 4", "Page 5", "Page 6"]
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Pages 4–6", "Page 99", "Slide 4", "Pages 6–4", "Page 0", "Pages 4–999999999", "Pages 4, 6", "Section: invented"],
+)
+def test_citation_normalisation_never_accepts_missing_pages_or_guesses(label):
+    result = segment_handler({"input": DataFramer().block("excerpt", "Page 4", "Gradient descent.")})
+    result.topics[0].concepts[0].locations = [label]
+    # Page 5 is missing: even a range whose endpoints exist must fail.
+    problems = lecture_knowledge.segment_problems(result, {"Page 4", "Page 6"})
+    assert len(problems) == 1 and label in problems[0]
+    assert result.topics[0].concepts[0].locations == [label]
+
+
+def test_slide_citations_and_section_headings_keep_their_own_identity():
+    result = segment_handler({"input": DataFramer().block("excerpt", "Section: Intro", "Gradient descent.")})
+    result.topics[0].locations = ["slides 1-2", "Section: Intro"]
+    allowed = {"Slide 1", "Slide 2", "Section: Intro"}
+    assert lecture_knowledge.segment_problems(result, allowed) == []
+    assert result.topics[0].locations == ["Slide 1", "Slide 2", "Section: Intro"]
+
+
+def test_valid_range_across_chunks_finishes_ingestion_without_a_model_retry(supabase, db_a, ai):
+    def equivalent_range(call):
+        result = segment_handler(call)
+        result.topics[0].locations = ["pages 1-3"]
+        result.topics[0].concepts[0].locations = ["Pages 1–3"]
+        return result
+
+    ai.on("analyze_lecture_segment", equivalent_range)
+    course = run(seed_course(db_a))
+    # Force separate retrieval chunks within a single analysis section.
+    source = run(seed_course_source(supabase, db_a, course["id"], data=pdf_bytes([long_page(n) for n in range(1, 4)])))
+    process(db_a, ai, source["id"])
+    knowledge = knowledge_of(db_a, source["id"])
+    assert knowledge["status"] == "ready"
+    assert knowledge["topics"][0]["locations"] == ["Page 1", "Page 2", "Page 3"]
+    assert ai.calls_for("analyze_lecture_segment")[0]["problems"] == [[]]
+
+
+def test_bad_citations_are_diagnosable_without_logging_lecture_text(supabase, db_a, ai, caplog):
+    def invalid(call):
+        result = segment_handler(call)
+        result.topics[0].locations = ["Page 99", "private lecture content"]
+        return [result, result.model_copy(deep=True)]
+
+    ai.on("analyze_lecture_segment", invalid)
+    course = run(seed_course(db_a))
+    source = run(seed_course_source(supabase, db_a, course["id"]))
+    process(db_a, ai, source["id"])
+    assert knowledge_of(db_a, source["id"])["status"] == "failed"
+    assert source["id"] in caplog.text and "section=1/1" in caplog.text
+    assert "Page 99" in caplog.text and "other_rejected=1" in caplog.text
+    assert "private lecture content" not in caplog.text
+
+
 def test_formulas_are_kept_as_written_and_uncertain_ones_are_flagged(supabase, db_a, ai):
     def uncertain(call):
         result = segment_handler(call)

@@ -365,7 +365,10 @@ def lecture_segment_instructions(framer: DataFramer) -> str:
         "the text says about it and set interpretable to false.",
         "LOCATIONS. Excerpts may mark where each page or slide starts ('[Page 14]', '[Slide 3]'). Cite the "
         "specific page or slide an item comes from ('Page 14'); use a wider label from this section (e.g. "
-        "'Pages 3–4') only when the text doesn't show which page. Never invent or estimate a location.",
+        "'Pages 3–4') only when the text doesn't show which page. Use the supplied location labels, "
+        "with a separate list entry for each page when an item spans pages. These are physical document "
+        "page numbers, not slide numbers or page numbers printed inside the lecture. Never invent or "
+        "estimate a location, or cite a page from another section.",
         "MISCONCEPTIONS are mistakes or confusions a student might have about the material. origin "
         "'lecture' only when the lecture itself warns about it; a likely misconception you add from your own "
         "knowledge is 'ai_suggestion'. A weakness or drawback of a method (e.g. imbalanced training sets in "
