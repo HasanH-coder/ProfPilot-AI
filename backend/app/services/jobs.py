@@ -17,7 +17,7 @@ stale.
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -203,9 +203,19 @@ class JobRunner:
     ) -> dict[str, Any]:
         """Starts `work` as a background job. `limited`: it counts against the professor's running-job cap
         (False for a step another job or request needs to finish its own work, so it's never left half done)."""
-        await self._expire_stale(db, assessment_id, kind)
+        # One read of the professor's running jobs serves both checks below.
+        running = await db.select(
+            "ai_runs",
+            columns=RUN_COLUMNS,
+            filters=[("status", "eq", "running"), ("professor_id", "eq", db.professor_id)],
+        )
+        # A job of this kind here that no longer runs (the server restarted) is saved as interrupted: the
+        # database allows one running job of a kind per assessment, and it would block this one forever.
+        for other in running:
+            if other["exam_project_id"] == assessment_id and other["kind"] == kind:
+                await expire_run(db, other)
         if limited:
-            await self._admit(db)
+            self._admit(running)
         try:
             rows = await db.insert(
                 "ai_runs",
@@ -225,8 +235,8 @@ class JobRunner:
         task.add_done_callback(lambda _: self._jobs.pop(run["id"], None))
         return run
 
-    async def stop(self, db: Database, *, assessment_id: str, kind: str, stage: str) -> None:
-        """Stops this assessment's running job of `kind` at `stage`, so a newer one can start at once."""
+    async def stop(self, db: Database, *, assessment_id: str, kind: str, stages: Sequence[str]) -> None:
+        """Stops this assessment's running job of `kind` at any of `stages`, so a newer one can start at once."""
         running = await db.select(
             "ai_runs",
             columns="id",
@@ -234,7 +244,7 @@ class JobRunner:
                 ("exam_project_id", "eq", assessment_id),
                 ("kind", "eq", kind),
                 ("status", "eq", "running"),
-                ("stage", "eq", stage),
+                ("stage", "in", list(stages)),
             ],
         )
         for row in running:
@@ -288,29 +298,17 @@ class JobRunner:
             except Exception as error:  # the next read repairs it (settle_exam)
                 logger.warning("Could not record the interruption of job %s: %s", run_id, type(error).__name__)
 
-    async def _admit(self, db: Database) -> None:
+    @staticmethod
+    def _admit(running: list[dict[str, Any]]) -> None:
         """Refuses a new job while the professor already has MAX_RUNNING_JOBS_PER_PROFESSOR running (over all
-        their assessments). Counted in the database, so it holds whichever server runs the jobs."""
-        running = await db.select(
-            "ai_runs",
-            columns=RUN_COLUMNS,
-            filters=[("status", "eq", "running"), ("professor_id", "eq", db.professor_id)],
-        )
+        their assessments). Counted from the database (`running`: every job of theirs it says is running), so it
+        holds whichever server runs the jobs."""
         live = sum(1 for run in running if not is_stale(run))
         if live >= settings.max_running_jobs_per_professor:
             raise RateLimitedError(
                 f"ProfPilot is already working on {live} things for you. Wait until one of them is done, then try again.",
                 code="too_many_jobs",
             )
-
-    async def _expire_stale(self, db: Database, assessment_id: str, kind: str) -> None:
-        running = await db.select(
-            "ai_runs",
-            columns=RUN_COLUMNS,
-            filters=[("exam_project_id", "eq", assessment_id), ("kind", "eq", kind), ("status", "eq", "running")],
-        )
-        for run in running:
-            await expire_run(db, run)
 
     async def _run(self, context: RunContext, work: Work, kind: str) -> None:
         beat = asyncio.create_task(self._beat(context))

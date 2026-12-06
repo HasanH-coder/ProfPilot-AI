@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 
 from app.ai.openai_service import OpenAIService
 from app.api.deps import get_ai, get_db
+from app.core.concurrency import concurrently
 from app.core.errors import AppError, ConflictError, InvalidInputError
 from app.db.supabase import Database
 from app.schemas.api import (
@@ -111,18 +112,20 @@ async def review_exam(exam_id: str, db: Database = Depends(get_db), ai: OpenAISe
 async def write_answer_keys(exam_id: str, db: Database = Depends(get_db), ai: OpenAIService = Depends(get_ai)) -> StartedRunOut:
     """Writes the answer key of every question (in every version) without an up-to-date one, from the
     questions as they are saved. Keys that are up to date are kept."""
-    store = ExamStore(db)
-    full = await store.load(exam_id)
+    exam_id = parse_id(exam_id, what="exam")
+    full, running = await concurrently(
+        ExamStore(db).load(exam_id),
+        db.select(
+            "ai_runs",
+            columns=RUN_COLUMNS,
+            filters=[("exam_id", "eq", exam_id), ("status", "eq", "running"), ("kind", "in", ["review", "versioning"])],
+        ),
+    )
     exam = full.exam
     if exam["status"] == "generating":
         raise ConflictError("Wait until the exam has finished generating.", code="exam_generating")
     if not any(needs_key(row) for row in full.questions):
         raise ConflictError("Every question already has an up-to-date answer key.", code="nothing_to_write")
-    running = await db.select(
-        "ai_runs",
-        columns=RUN_COLUMNS,
-        filters=[("exam_id", "eq", exam["id"]), ("status", "eq", "running"), ("kind", "in", ["review", "versioning"])],
-    )
     if any(not is_stale(run) for run in running):
         raise ConflictError("Wait until the other versions or the quality check are finished.", code="job_running")
 

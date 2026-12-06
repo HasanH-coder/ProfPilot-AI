@@ -15,6 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, status
 
 from app.ai.openai_service import OpenAIService, Usage
 from app.api.deps import get_ai, get_db
+from app.core.concurrency import concurrently
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.core.timing import timed
 from app.db.supabase import Database
@@ -37,7 +38,12 @@ from app.schemas.api import (
     StartedRunOut,
 )
 from app.schemas.common import parse_id
-from app.services.assessment_context import DOCUMENT_COLUMNS, AssessmentContextService, DocumentRecord
+from app.services.assessment_context import (
+    DOCUMENT_COLUMNS,
+    AssessmentContextService,
+    AssessmentRecord,
+    DocumentRecord,
+)
 from app.services.document_ingestion import DocumentIngestionService
 from app.services.document_parsers import PDF, PPTX
 from app.services.exam_generation import ExamGenerationService
@@ -55,7 +61,15 @@ from app.services.lecture_knowledge import (
 )
 from app.services.lecture_knowledge import overview as lecture_overview
 from app.services.prompt_interpreter import QUESTION_PLAN_KEY, PromptInterpreterService, stale_reasons
-from app.services.question_plan import CHANGING_STAGE, PLANNING_STAGE, QuestionPlanService, require_idle, stop_planning
+from app.services.question_plan import (
+    CHANGING_STAGE,
+    PLANNING_STAGE,
+    QuestionPlanService,
+    check_idle,
+    require_idle,
+    running_jobs,
+    stop_planning,
+)
 from app.services.slides import reading_problems
 from app.services.source_preparation import settled
 from app.services.style_analysis import StyleAnalysisService
@@ -85,13 +99,25 @@ _PREPARE_SECONDS = 40 * 60
 
 @router.get("/assessments/{assessment_id}/ai-status")
 async def ai_status(assessment_id: str, db: Database = Depends(get_db)) -> AiStatusOut:
+    assessment_id = parse_id(assessment_id, what="assessment")
     context = AssessmentContextService(db)
-    record = await context.get_assessment(assessment_id)
-    documents = await context.list_documents(record.id)
-    reasons = stale_reasons(record, documents) if record.spec_status != "none" else []
-    style = await context.get_style_profile(record.id)
     store = ExamStore(db)
-    exam = await store.exam_for_assessment(record.id)
+    # Independent reads, at once (pages poll this). Each reads only the professor's own rows, so nothing is
+    # shown when get_assessment refuses.
+    record, documents, style, exam, runs = await concurrently(
+        context.get_assessment(assessment_id),
+        context.list_documents(assessment_id),
+        context.get_style_profile(assessment_id),
+        store.exam_for_assessment(assessment_id),
+        db.select(
+            "ai_runs",
+            columns=RUN_COLUMNS,
+            filters=[("exam_project_id", "eq", assessment_id), ("professor_id", "eq", db.professor_id)],
+            order=[("started_at", "desc")],
+            limit=10,
+        ),
+    )
+    reasons = stale_reasons(record, documents) if record.spec_status != "none" else []
     if exam and await settle_exam(db, exam):
         exam = await store.exam_for_assessment(record.id)
     exam_status = None
@@ -109,13 +135,6 @@ async def ai_status(assessment_id: str, db: Database = Depends(get_db)) -> AiSta
             "questionCount": len(count),
             "finalizedAt": exam.get("finalized_at"),
         }
-    runs = await db.select(
-        "ai_runs",
-        columns=RUN_COLUMNS,
-        filters=[("exam_project_id", "eq", record.id), ("professor_id", "eq", db.professor_id)],
-        order=[("started_at", "desc")],
-        limit=10,
-    )
     latest: dict[str, dict[str, Any]] = {}
     for run in runs:
         latest.setdefault(run["kind"], run)
@@ -462,12 +481,15 @@ async def start_interpretation(
 
 
 async def _interpretation(db: Database, assessment_id: str) -> InterpretationOut:
+    assessment_id = parse_id(assessment_id, what="assessment")
     context = AssessmentContextService(db)
-    record = await context.get_assessment(assessment_id)
+    record, documents = await concurrently(context.get_assessment(assessment_id), context.list_documents(assessment_id))
+    return _interpretation_out(record, documents)
+
+
+def _interpretation_out(record: AssessmentRecord, documents: list[DocumentRecord]) -> InterpretationOut:
     envelope = record.exam_spec or {}
-    reasons: list[str] = []
-    if record.spec_status != "none":
-        reasons = stale_reasons(record, await context.list_documents(record.id))
+    reasons = stale_reasons(record, documents) if record.spec_status != "none" else []
     return InterpretationOut.model_validate(
         {
             "status": "stale" if reasons else record.spec_status,
@@ -501,13 +523,29 @@ async def edit_interpretation(
 async def approve_interpretation(
     assessment_id: str, db: Database = Depends(get_db), ai: OpenAIService = Depends(get_ai)
 ) -> InterpretationOut:
-    await PromptInterpreterService(db, ai).approve(assessment_id)
-    return await _interpretation(db, assessment_id)
+    record, documents = await PromptInterpreterService(db, ai).approve(assessment_id)
+    return _interpretation_out(record, documents)
 
 
-async def _require_read_material(db: Database, ai: OpenAIService, assessment_id: str) -> None:
-    """Refuses (409) while a lecture PDF isn't read yet, and starts reading it (a few seconds a file)."""
-    documents = await AssessmentContextService(db).list_documents(assessment_id)
+async def _assessment_files_and_jobs(
+    db: Database, assessment_id: str
+) -> tuple[AssessmentRecord, list[DocumentRecord], list[dict[str, Any]]]:
+    """The assessment, its files and its running jobs, read at once (each read is a round trip)."""
+    assessment_id = parse_id(assessment_id, what="assessment")
+    context = AssessmentContextService(db)
+    record, documents, running = await concurrently(
+        context.get_assessment(assessment_id), context.list_documents(assessment_id), running_jobs(db, assessment_id)
+    )
+    return record, documents, running
+
+
+async def _require_read_material(
+    db: Database, ai: OpenAIService, assessment_id: str, documents: list[DocumentRecord] | None = None
+) -> None:
+    """Refuses (409) while a lecture PDF isn't read yet, and starts reading it (a few seconds a file).
+    `documents`: the assessment's files, when they're already read."""
+    if documents is None:
+        documents = await AssessmentContextService(db).list_documents(assessment_id)
     problems = reading_problems(documents)
     if not problems:
         return
@@ -537,9 +575,10 @@ async def start_question_plan(
     assessment_id: str, db: Database = Depends(get_db), ai: OpenAIService = Depends(get_ai)
 ) -> StartedRunOut:
     """Plans every question from the improved prompt: started while the professor reads the prompt."""
-    record = await PromptInterpreterService(db, ai).require_current(assessment_id)
-    await require_idle(db, record.id, kinds=("generation",), doing="make a new plan")
-    await _require_read_material(db, ai, record.id)
+    record, documents, running = await _assessment_files_and_jobs(db, assessment_id)
+    await PromptInterpreterService(db, ai).check_current(record, documents)
+    check_idle(running, kinds=("generation",), doing="make a new plan")
+    await _require_read_material(db, ai, record.id, documents)
 
     async def work(run: RunContext) -> None:
         await QuestionPlanService(db, ai, run.usage).create(record.id, run)
@@ -587,19 +626,23 @@ async def _start_writing(
     db: Database, ai: OpenAIService, assessment_id: str, *, replace: bool, number: int | None
 ) -> StartedRunOut:
     """Writes one planned question (`number`), or finishes the whole exam (None)."""
-    record, _ = await PromptInterpreterService(db, ai).require_approved(assessment_id)
+    # Everything the checks below need, read once and at once; the checks then run in their usual order.
+    record, documents, running = await _assessment_files_and_jobs(db, assessment_id)
+    await PromptInterpreterService(db, ai).approved_spec(record, documents)
     service = QuestionPlanService(db, ai)
+    state = service.state_of(record)
     if number is None:
         # The full exam is written from the whole plan.
-        await service.require_complete(record.id)
+        await service.require_complete(record.id, state)
     # One planned question can be written while the rest of the plan is still being made.
-    await require_idle(
-        db, record.id, kinds=("interpretation", "generation"), doing="write questions", while_planning=number is not None
-    )
-    await _require_read_material(db, ai, record.id)
+    check_idle(running, kinds=("interpretation", "generation"), doing="write questions", while_planning=number is not None)
+    await _require_read_material(db, ai, record.id, documents)
     if number is not None:
+        # Reads the plan again, under its lock: the planner may be changing it.
         await service.touch(record.id, number)
-    exam = await service.prepare_exam(record.id, replace=replace)
+        exam = await service.prepare_exam(record.id, replace=replace)
+    else:
+        exam = await service.prepare_exam(record.id, replace=replace, loaded=(record, state))
 
     async def work(run: RunContext) -> None:
         plans = QuestionPlanService(db, ai, run.usage)
@@ -712,9 +755,11 @@ async def create_exam(
 
 @router.get("/assessments/{assessment_id}/exam")
 async def get_exam(assessment_id: str, db: Database = Depends(get_db)) -> ExamOut:
-    record = await AssessmentContextService(db).get_assessment(assessment_id)
+    assessment_id = parse_id(assessment_id, what="assessment")
     store = ExamStore(db)
-    exam = await store.exam_for_assessment(record.id)
+    _, exam = await concurrently(
+        AssessmentContextService(db).get_assessment(assessment_id), store.exam_for_assessment(assessment_id)
+    )
     if exam is None:
         raise NotFoundError("This assessment has no exam yet.")
     await settle_exam(db, exam)

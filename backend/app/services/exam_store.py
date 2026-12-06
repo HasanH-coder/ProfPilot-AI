@@ -6,7 +6,6 @@ Database connection, so Row Level Security and the table constraints (an MCQ's
 correct answer must be one of its choices, etc.) apply on top of the checks here.
 """
 
-import asyncio
 import difflib
 import logging
 import re
@@ -14,6 +13,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.core.concurrency import concurrently
 from app.core.errors import ConflictError, InvalidInputError, NotFoundError
 from app.db.supabase import Database
 from app.domain import distribution
@@ -759,25 +759,27 @@ class ExamStore:
         return row
 
     async def load(self, exam_id: str) -> FullExam:
-        exam = await self.get_exam(exam_id)
-        # Independent reads of the exam's parts, at once.
-        versions, sections, questions = await asyncio.gather(
+        exam_id = parse_id(exam_id, what="exam")
+        # The exam and its parts, at once: the parts are the professor's own rows of this exam (none if it
+        # isn't theirs, and then get_exam refuses).
+        exam, versions, sections, questions = await concurrently(
+            self.get_exam(exam_id),
             self.db.select(
                 "exam_versions",
                 columns="id, label, position",
-                filters=self._owned(("exam_id", "eq", exam["id"])),
+                filters=self._owned(("exam_id", "eq", exam_id)),
                 order=[("position", "asc")],
             ),
             self.db.select(
                 "exam_sections",
                 columns="id, position, title, instructions",
-                filters=self._owned(("exam_id", "eq", exam["id"])),
+                filters=self._owned(("exam_id", "eq", exam_id)),
                 order=[("position", "asc")],
             ),
             self.db.select(
                 "exam_questions",
                 columns=QUESTION_COLUMNS,
-                filters=self._owned(("exam_id", "eq", exam["id"])),
+                filters=self._owned(("exam_id", "eq", exam_id)),
                 order=[("position", "asc")],
             ),
         )

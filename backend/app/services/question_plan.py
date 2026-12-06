@@ -25,12 +25,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.ai.openai_service import OpenAIService, Usage
+from app.core.concurrency import concurrently
 from app.core.errors import ConflictError, InvalidInputError, NotFoundError
 from app.core.timing import timed
 from app.db.supabase import Database
 from app.domain import distribution
 from app.domain.exam_style import TASKS, style_numbers
 from app.schemas.ai import COGNITIVE_LEVELS, QUESTION_TYPES, ExamPlan, ExamSpec, PlannedQuestion, PlannedSection
+from app.schemas.common import parse_id
 from app.services.assessment_context import AssessmentContextService, AssessmentRecord
 from app.services.exam_generation import (
     ExamGenerationService,
@@ -130,8 +132,16 @@ def plan_lock(assessment_id: str) -> asyncio.Lock:
 
 async def stop_planning(db: Database, assessment_id: str) -> None:
     """Stops a plan still being made or changed: whatever replaced the prompt makes it pointless."""
-    for stage in _PLAN_STAGES:
-        await job_runner.stop(db, assessment_id=assessment_id, kind="interpretation", stage=stage)
+    await job_runner.stop(db, assessment_id=assessment_id, kind="interpretation", stages=_PLAN_STAGES)
+
+
+async def running_jobs(db: Database, assessment_id: str) -> list[dict[str, Any]]:
+    """The assessment's jobs the database says are running (some may have stopped without saying so)."""
+    return await db.select(
+        "ai_runs",
+        columns=RUN_COLUMNS,
+        filters=[("exam_project_id", "eq", assessment_id), ("status", "eq", "running")],
+    )
 
 
 async def require_idle(
@@ -139,12 +149,14 @@ async def require_idle(
 ) -> None:
     """Refuses while the plan is being made or changed, or a question is being written. `while_planning`:
     a plan still being made doesn't stop this (its planned questions can be changed and written)."""
-    running = await db.select(
-        "ai_runs",
-        columns=RUN_COLUMNS,
-        filters=[("exam_project_id", "eq", assessment_id), ("status", "eq", "running"), ("kind", "in", list(kinds))],
-    )
+    check_idle(await running_jobs(db, assessment_id), kinds=kinds, doing=doing, while_planning=while_planning)
+
+
+def check_idle(running: list[dict[str, Any]], *, kinds: tuple[str, ...], doing: str, while_planning: bool = False) -> None:
+    """require_idle, for the assessment's running jobs already read (see running_jobs)."""
     for run in running:
+        if run["kind"] not in kinds:
+            continue
         if is_stale(run):
             continue
         if run["kind"] == "interpretation" and run.get("stage") not in _PLAN_STAGES:
@@ -179,10 +191,7 @@ class QuestionPlanService:
 
     async def _state(self, assessment_id: str) -> tuple[AssessmentRecord, PlanState]:
         record = await self.context.get_assessment(assessment_id)
-        state = PlanState.of(record)
-        if state is None:
-            raise ConflictError("ProfPilot hasn't planned the questions yet.", code="plan_missing")
-        return record, state
+        return record, self.state_of(record)
 
     async def _save(self, assessment_id: str, state: PlanState) -> None:
         # Saved into the latest envelope, so nothing written meanwhile (an approval) is lost.
@@ -209,22 +218,30 @@ class QuestionPlanService:
         return run is not None and run["status"] == "running" and not is_stale(run)
 
     async def get(self, assessment_id: str) -> dict[str, Any]:
-        record = await self.context.get_assessment(assessment_id)
+        assessment_id = parse_id(assessment_id, what="assessment")
+        # Pages poll this while questions are written: independent reads go at once (each is a round trip).
+        record, exam, style = await concurrently(
+            self.context.get_assessment(assessment_id),
+            self.store.exam_for_assessment(assessment_id),
+            self.context.get_style_profile(assessment_id),
+        )
         state = PlanState.of(record)
         if state is None:
             return {"status": "none", "sections": [], "questions": [], "rationale": None, "warnings": [], "exam": None}
-        status = state.status
-        if status == "planning" and not await self._planning(state):
-            status = "stopped"
-        exam = await self._exam_of(record.id, state)
+        if exam is not None and exam["id"] != state.exam_id:
+            exam = None  # not the exam written from this plan
+
+        async def nothing() -> None:
+            return None
+
+        planning, full = await concurrently(self._planning(state), self.store.load(exam["id"]) if exam is not None else nothing())
+        status = "stopped" if state.status == "planning" and not planning else state.status
         written: dict[int, dict[str, Any]] = {}
-        if exam is not None:
-            full = await self.store.load(exam["id"])
+        if full is not None:
             for row in full.version_questions(full.primary_version["id"]):
                 written[row["position"]] = serialize_question(row, row["position"], full.revision_counts.get(row["id"], 0))
         spec = ExamSpec.model_validate(record.exam_spec["spec"]) if record.exam_spec and record.exam_spec.get("spec") else None
         summary = distribution.summarize(state.plan.questions)
-        style = await self.context.get_style_profile(record.id)
         numbers = style_numbers(style[0] if style else None)
         planned_tasks = [question.task for question in state.plan.questions if question.task]
         return {
@@ -383,9 +400,18 @@ class QuestionPlanService:
 
     # -- Writing the exam ---------------------------------------------------------------
 
-    async def require_complete(self, assessment_id: str) -> None:
-        """Refuses until every question is planned (the full exam is written from the whole plan)."""
-        _, state = await self._state(assessment_id)
+    def state_of(self, record: AssessmentRecord) -> PlanState:
+        """The plan of an assessment already loaded (refused if there's none yet)."""
+        state = PlanState.of(record)
+        if state is None:
+            raise ConflictError("ProfPilot hasn't planned the questions yet.", code="plan_missing")
+        return state
+
+    async def require_complete(self, assessment_id: str, state: PlanState | None = None) -> None:
+        """Refuses until every question is planned (the full exam is written from the whole plan).
+        `state`: the plan, when it's already loaded."""
+        if state is None:
+            _, state = await self._state(assessment_id)
         if state.status != "ready":
             raise ConflictError(
                 "ProfPilot is still planning the questions. Generate the full exam once every question is planned."
@@ -404,10 +430,12 @@ class QuestionPlanService:
                 state.touched = [*state.touched, number]
                 await self._save(assessment_id, state)
 
-    async def prepare_exam(self, assessment_id: str, *, replace: bool) -> dict[str, Any]:
+    async def prepare_exam(
+        self, assessment_id: str, *, replace: bool, loaded: tuple[AssessmentRecord, PlanState] | None = None
+    ) -> dict[str, Any]:
         """The exam this plan is written into, created on first use (a previous exam is replaced only
-        when the professor confirms it)."""
-        record, state = await self._state(assessment_id)
+        when the professor confirms it). `loaded`: the assessment and its plan, when they're already read."""
+        record, state = loaded or await self._state(assessment_id)
         exam = await self._exam_of(record.id, state)
         if exam is not None:
             return exam
@@ -424,15 +452,18 @@ class QuestionPlanService:
             record.id, mode="full", spec_envelope=envelope, enhanced_prompt=record.enhanced_prompt, status="building"
         )
         spec_versions = int((envelope.get("spec") or {}).get("versions") or 1)
-        await self.store.create_versions(exam["id"], spec_versions)
-        # A plan still being made already has every section (each case is planned before its questions).
-        await self.store.create_sections(exam["id"], [(section.title, section.instructions) for section in state.plan.sections])
-        await self.store.update_exam(exam["id"], {"plan": state.plan.model_dump()})
-        await self.db.update(
-            "exam_projects",
-            {"generation_mode": "full"},
-            filters=[("id", "eq", record.id), ("professor_id", "eq", self.db.professor_id)],
-            columns="id",
+        # The exam's parts are independent of each other: written at once.
+        await concurrently(
+            self.store.create_versions(exam["id"], spec_versions),
+            # A plan still being made already has every section (each case is planned before its questions).
+            self.store.create_sections(exam["id"], [(section.title, section.instructions) for section in state.plan.sections]),
+            self.store.update_exam(exam["id"], {"plan": state.plan.model_dump()}),
+            self.db.update(
+                "exam_projects",
+                {"generation_mode": "full"},
+                filters=[("id", "eq", record.id), ("professor_id", "eq", self.db.professor_id)],
+                columns="id",
+            ),
         )
         async with plan_lock(record.id):
             _, latest = await self._state(record.id)

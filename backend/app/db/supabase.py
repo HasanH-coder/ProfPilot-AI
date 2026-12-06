@@ -81,10 +81,16 @@ _http_client: httpx2.AsyncClient | None = None
 
 
 def get_http_client() -> httpx2.AsyncClient:
-    """One connection pool for all Supabase calls."""
+    """One connection pool for all Supabase calls.
+
+    Idle connections are kept for a minute (the default is 5 seconds): opening one costs several round
+    trips, about a second against a far-away project, so a click after a short pause shouldn't pay it."""
     global _http_client
     if _http_client is None:
-        _http_client = httpx2.AsyncClient(timeout=httpx2.Timeout(30.0, read=120.0))
+        _http_client = httpx2.AsyncClient(
+            timeout=httpx2.Timeout(30.0, read=120.0),
+            limits=httpx2.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=60.0),
+        )
     return _http_client
 
 

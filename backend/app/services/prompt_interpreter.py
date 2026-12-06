@@ -12,17 +12,20 @@ are applied again in code, so the AI can never change them.
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 from app.ai.openai_service import OpenAIService, Usage, gather_limited
 from app.ai.prompts import DataFramer, interpreter_instructions, spec_update_instructions
+from app.core.concurrency import concurrently
 from app.core.config import settings
 from app.core.errors import ConflictError
 from app.core.timing import timed
 from app.db.supabase import Database
 from app.domain.distribution import bloom_conflicts
 from app.schemas.ai import BloomSpec, DifficultySpec, ExamSpec, FormatSpec, InterpretationOutput
+from app.schemas.common import parse_id
 from app.services.assessment_context import (
     AssessmentContextService,
     AssessmentRecord,
@@ -311,11 +314,14 @@ class PromptInterpreterService:
         )
         return await self.context.get_assessment(record.id)
 
-    async def approve(self, assessment_id: str) -> None:
-        record = await self.context.get_assessment(assessment_id)
+    async def approve(self, assessment_id: str) -> tuple[AssessmentRecord, list[DocumentRecord]]:
+        """Approves the interpretation. Returns the assessment as approved, and its files."""
+        assessment_id = parse_id(assessment_id, what="assessment")
+        record, documents = await concurrently(
+            self.context.get_assessment(assessment_id), self.context.list_documents(assessment_id)
+        )
         if record.spec_status == "none" or not record.exam_spec:
             raise ConflictError("There's no interpretation to approve yet.", code="spec_missing")
-        documents = await self.context.list_documents(assessment_id)
         reasons = stale_reasons(record, documents)
         if reasons:
             await self._mark_stale(assessment_id)
@@ -323,22 +329,30 @@ class PromptInterpreterService:
                 "Your setup changed since this interpretation, so it can't be approved. Regenerate it first.",
                 code="spec_stale",
             )
+        approved_at = datetime.now(UTC).isoformat()
         await self.db.update(
             "exam_projects",
-            {"spec_status": "approved", "spec_approved_at": datetime.now(UTC).isoformat()},
+            {"spec_status": "approved", "spec_approved_at": approved_at},
             filters=[("id", "eq", assessment_id), ("professor_id", "eq", self.db.professor_id)],
             columns="id",
         )
+        return replace(record, spec_status="approved", spec_approved_at=approved_at), documents
 
     async def require_current(self, assessment_id: str) -> AssessmentRecord:
         """The assessment, while its interpretation matches its setup, approved or not."""
         record = await self.context.get_assessment(assessment_id)
         if record.spec_status == "none" or not record.exam_spec:
             raise ConflictError("Improve with AI first.", code="spec_missing")
-        if stale_reasons(record, await self.context.list_documents(record.id)):
+        await self.check_current(record, await self.context.list_documents(record.id))
+        return record
+
+    async def check_current(self, record: AssessmentRecord, documents: list[DocumentRecord]) -> None:
+        """require_current, for an assessment and files that are already loaded."""
+        if record.spec_status == "none" or not record.exam_spec:
+            raise ConflictError("Improve with AI first.", code="spec_missing")
+        if stale_reasons(record, documents):
             await self._mark_stale(record.id)
             raise ConflictError("Your setup changed since this was written. Regenerate it first.", code="spec_stale")
-        return record
 
     async def require_approved(self, assessment_id: str) -> tuple[AssessmentRecord, ExamSpec]:
         """The approved, up-to-date spec, or a clear error. Generation always calls this."""

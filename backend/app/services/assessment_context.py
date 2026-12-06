@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.ai.prompts import DataFramer
+from app.core.concurrency import concurrently
 from app.core.errors import NotFoundError
 from app.db.supabase import Database
 from app.domain.exam_style import render_style_numbers, style_numbers
@@ -147,17 +148,20 @@ class AssessmentContextService:
         )
 
     async def list_documents(self, assessment_id: str) -> list[DocumentRecord]:
-        direct_rows = await self.db.select(
-            "documents",
-            columns=DOCUMENT_COLUMNS,
-            filters=[("exam_project_id", "eq", assessment_id), ("professor_id", "eq", self.db.professor_id)],
-            order=[("created_at", "asc")],
-        )
-        links = await self.db.select(
-            "assessment_documents",
-            columns="document_id",
-            filters=[("exam_project_id", "eq", assessment_id), ("professor_id", "eq", self.db.professor_id)],
-            order=[("created_at", "asc")],
+        # The assessment's own uploads and its links to course sources, read at once.
+        direct_rows, links = await concurrently(
+            self.db.select(
+                "documents",
+                columns=DOCUMENT_COLUMNS,
+                filters=[("exam_project_id", "eq", assessment_id), ("professor_id", "eq", self.db.professor_id)],
+                order=[("created_at", "asc")],
+            ),
+            self.db.select(
+                "assessment_documents",
+                columns="document_id",
+                filters=[("exam_project_id", "eq", assessment_id), ("professor_id", "eq", self.db.professor_id)],
+                order=[("created_at", "asc")],
+            ),
         )
         selected_ids = [link["document_id"] for link in links]
         selected_rows = (
