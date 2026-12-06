@@ -6,6 +6,13 @@ never a made-up percentage) and a heartbeat. A job whose heartbeat stops (the
 server restarted, the session expired) is reported as interrupted, never left
 "running" forever. A partial unique index allows only one running job of each
 kind per assessment.
+
+Jobs live in this process. What a lost job leaves behind is repaired, not just
+shown differently: its run is saved as failed, and an exam it left "generating"
+(or a quality check it left "running") is saved as stopped, so it can be
+resumed (see settle_exam). When the server stops normally, its jobs are recorded
+this way at once (JobRunner.shutdown); after a crash, once their heartbeat is
+stale.
 """
 
 import asyncio
@@ -31,21 +38,101 @@ RUN_COLUMNS = (
 
 INTERRUPTED_MESSAGE = "This was interrupted before it finished. Please try again."
 STOPPED_MESSAGE = "This was stopped because something newer replaced it."
+EXAM_INTERRUPTED_MESSAGE = (
+    "Generation was interrupted before it finished. The questions already written were kept: continue to write the rest."
+)
+# An exam changed this recently may still be getting its job (one is created just before its job starts).
+SETTLE_GRACE = timedelta(minutes=1)
 
 
 def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _when(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
 def is_stale(run: dict[str, Any]) -> bool:
     if run.get("status") != "running":
         return False
-    heartbeat = run.get("heartbeat_at") or run.get("started_at")
-    try:
-        when = datetime.fromisoformat(str(heartbeat).replace("Z", "+00:00"))
-    except ValueError:
-        return True
-    return datetime.now(UTC) - when > STALE_AFTER
+    when = _when(run.get("heartbeat_at") or run.get("started_at"))
+    return when is None or datetime.now(UTC) - when > STALE_AFTER
+
+
+async def expire_run(db: Database, run: dict[str, Any]) -> bool:
+    """Saves a stale run as interrupted. False if it isn't stale, or reported or finished meanwhile."""
+    if not is_stale(run):
+        return False
+    heartbeat = run.get("heartbeat_at")
+    rows = await db.update(
+        "ai_runs",
+        {"status": "failed", "stage": "failed", "error_message": INTERRUPTED_MESSAGE, "finished_at": now_iso()},
+        filters=[
+            ("id", "eq", run["id"]),
+            ("status", "eq", "running"),
+            # A heartbeat saved since it was read means the job is alive after all.
+            ("heartbeat_at", "eq", heartbeat) if heartbeat else ("heartbeat_at", "is", None),
+        ],
+        columns="id",
+    )
+    return bool(rows)
+
+
+async def interrupt_exam(db: Database, exam_id: str, *, generation: bool, review: bool) -> bool:
+    """Saves an exam whose job is gone as stopped: generation as failed (so it can be resumed, keeping
+    what was written) and a quality check as failed (so it can be run again). Each only if still under way."""
+    owned = [("id", "eq", exam_id), ("professor_id", "eq", db.professor_id)]
+    changed = False
+    if generation:
+        changed |= bool(
+            await db.update(
+                "exams",
+                {"status": "failed", "error_message": EXAM_INTERRUPTED_MESSAGE},
+                filters=[*owned, ("status", "eq", "generating")],
+                columns="id",
+            )
+        )
+    if review:
+        changed |= bool(
+            await db.update(
+                "exams", {"review_status": "failed"}, filters=[*owned, ("review_status", "eq", "running")], columns="id"
+            )
+        )
+    return changed
+
+
+async def settle_exam(db: Database, exam: dict[str, Any]) -> bool:
+    """Repairs an exam left "generating", or with its quality check left "running", by a job that no longer
+    runs (the server restarted, the session expired): it would otherwise wait, locked, forever. Returns
+    whether the exam was changed (read it again)."""
+    generating = exam.get("status") == "generating"
+    checking = exam.get("review_status") == "running"
+    if not (generating or checking):
+        return False
+    updated = _when(exam.get("updated_at"))
+    if updated is not None and datetime.now(UTC) - updated < SETTLE_GRACE:
+        return False
+    running = await db.select(
+        "ai_runs",
+        columns=RUN_COLUMNS,
+        filters=[("exam_id", "eq", exam["id"]), ("status", "eq", "running"), ("professor_id", "eq", db.professor_id)],
+    )
+    live = set()
+    for run in running:
+        if is_stale(run):
+            await expire_run(db, run)
+        else:
+            live.add(run["kind"])
+    return await interrupt_exam(
+        db,
+        exam["id"],
+        generation=generating and "generation" not in live,
+        review=checking and not live & {"review", "versioning"},
+    )
 
 
 def public_run(run: dict[str, Any]) -> dict[str, Any]:
@@ -99,6 +186,8 @@ class JobRunner:
         # Keeps references so running tasks aren't garbage-collected.
         self._tasks: set[asyncio.Task[None]] = set()
         self._by_run: dict[str, asyncio.Task[None]] = {}
+        # What each running job reports to, so shutdown can record it.
+        self._jobs: dict[str, tuple[RunContext, str | None]] = {}
 
     async def start(
         self,
@@ -125,7 +214,9 @@ class JobRunner:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         self._by_run[run["id"]] = task
+        self._jobs[run["id"]] = (context, exam_id)
         task.add_done_callback(lambda _: self._by_run.pop(run["id"], None))
+        task.add_done_callback(lambda _: self._jobs.pop(run["id"], None))
         return run
 
     async def stop(self, db: Database, *, assessment_id: str, kind: str, stage: str) -> None:
@@ -157,6 +248,40 @@ class JobRunner:
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
+    async def shutdown(self) -> None:
+        """Stops every job when the server stops. Each is recorded as interrupted at once, with an exam it
+        left generating or being checked saved as stopped, instead of reading as running until its
+        heartbeat is stale: the professor can resume as soon as the server is back."""
+        loop = asyncio.get_running_loop()
+        jobs = [
+            (run_id, task, *self._jobs[run_id])
+            for run_id, task in list(self._by_run.items())
+            if run_id in self._jobs and not task.done() and task.get_loop() is loop
+        ]
+        for _, task, _, _ in jobs:
+            task.cancel()
+        await asyncio.gather(*(task for _, task, _, _ in jobs), return_exceptions=True)
+        for run_id, _, context, exam_id in jobs:
+            try:
+                await context.db.update(
+                    "ai_runs",
+                    {
+                        "status": "failed",
+                        "stage": "failed",
+                        "error_message": INTERRUPTED_MESSAGE,
+                        "finished_at": now_iso(),
+                        "input_tokens": context.usage.input_tokens,
+                        "output_tokens": context.usage.output_tokens,
+                    },
+                    filters=[("id", "eq", run_id), ("status", "eq", "running")],
+                    columns="id",
+                )
+                if exam_id:
+                    # Every job of this server has stopped: nothing is still generating or checking it.
+                    await interrupt_exam(context.db, exam_id, generation=True, review=True)
+            except Exception as error:  # the next read repairs it (settle_exam)
+                logger.warning("Could not record the interruption of job %s: %s", run_id, type(error).__name__)
+
     async def _expire_stale(self, db: Database, assessment_id: str, kind: str) -> None:
         running = await db.select(
             "ai_runs",
@@ -164,13 +289,7 @@ class JobRunner:
             filters=[("exam_project_id", "eq", assessment_id), ("kind", "eq", kind), ("status", "eq", "running")],
         )
         for run in running:
-            if is_stale(run):
-                await db.update(
-                    "ai_runs",
-                    {"status": "failed", "error_message": INTERRUPTED_MESSAGE, "finished_at": now_iso()},
-                    filters=[("id", "eq", run["id"]), ("status", "eq", "running")],
-                    columns="id",
-                )
+            await expire_run(db, run)
 
     async def _run(self, context: RunContext, work: Work, kind: str) -> None:
         beat = asyncio.create_task(self._beat(context))
@@ -197,8 +316,12 @@ class JobRunner:
             await asyncio.sleep(HEARTBEAT_SECONDS)
             try:
                 await context.heartbeat()
-            except Exception:
+            except AuthenticationError:
+                # The session expired: nothing more can be written, and the job's next write fails too.
                 return
+            except Exception as error:
+                # A passing database problem mustn't make a live job look interrupted: try again next beat.
+                logger.warning("Heartbeat of job %s failed: %s", context.run_id, type(error).__name__)
 
     async def _finish(self, context: RunContext, status: str, message: str | None) -> None:
         try:

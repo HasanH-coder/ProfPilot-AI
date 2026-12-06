@@ -42,7 +42,7 @@ from app.services.document_ingestion import DocumentIngestionService
 from app.services.document_parsers import PDF, PPTX
 from app.services.exam_generation import ExamGenerationService
 from app.services.exam_store import ExamStore, serialize_exam
-from app.services.jobs import RUN_COLUMNS, RunContext, is_stale, job_runner, public_run
+from app.services.jobs import RUN_COLUMNS, RunContext, expire_run, is_stale, job_runner, public_run, settle_exam
 from app.services.lecture_knowledge import (
     LectureKnowledgeService,
     extracting,
@@ -90,7 +90,10 @@ async def ai_status(assessment_id: str, db: Database = Depends(get_db)) -> AiSta
     documents = await context.list_documents(record.id)
     reasons = stale_reasons(record, documents) if record.spec_status != "none" else []
     style = await context.get_style_profile(record.id)
-    exam = await ExamStore(db).exam_for_assessment(record.id)
+    store = ExamStore(db)
+    exam = await store.exam_for_assessment(record.id)
+    if exam and await settle_exam(db, exam):
+        exam = await store.exam_for_assessment(record.id)
     exam_status = None
     if exam:
         count = await db.select(
@@ -116,6 +119,8 @@ async def ai_status(assessment_id: str, db: Database = Depends(get_db)) -> AiSta
     latest: dict[str, dict[str, Any]] = {}
     for run in runs:
         latest.setdefault(run["kind"], run)
+    for run in latest.values():
+        await expire_run(db, run)  # a lost job is saved as interrupted, not only shown so
     return AiStatusOut.model_validate(
         {
             "assessmentId": record.id,
@@ -711,6 +716,7 @@ async def get_exam(assessment_id: str, db: Database = Depends(get_db)) -> ExamOu
     exam = await store.exam_for_assessment(record.id)
     if exam is None:
         raise NotFoundError("This assessment has no exam yet.")
+    await settle_exam(db, exam)
     return ExamOut.model_validate(serialize_exam(await store.load(exam["id"])))
 
 
@@ -722,4 +728,5 @@ async def get_run(run_id: str, db: Database = Depends(get_db)) -> RunOut:
     )
     if run is None:
         raise NotFoundError("This job doesn't exist.")
+    await expire_run(db, run)
     return RunOut.model_validate(public_run(run))

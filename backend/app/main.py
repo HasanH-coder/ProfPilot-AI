@@ -10,6 +10,7 @@ from app.api import assessments, assistant, exams, health, preferences
 from app.core.config import settings
 from app.core.errors import install_error_handlers
 from app.db.supabase import close_http_client
+from app.services.jobs import job_runner
 
 # Application logs carry ids, sizes and timings only: never prompts, files or keys.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -20,6 +21,8 @@ logging.getLogger("openai").setLevel(logging.WARNING)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     yield
+    # Running jobs are recorded as interrupted (with what they left under way) while the database can still be reached.
+    await job_runner.shutdown()
     await close_http_client()
 
 

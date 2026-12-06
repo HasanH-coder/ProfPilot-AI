@@ -39,7 +39,7 @@ from app.services.document_ingestion import BUCKET
 from app.services.exam_builder import ExamBuilderService
 from app.services.exam_review import ExamReviewService
 from app.services.exam_store import ExamStore, serialize_exam, serialize_question
-from app.services.jobs import RUN_COLUMNS, RunContext, is_stale, job_runner, public_run
+from app.services.jobs import RUN_COLUMNS, RunContext, is_stale, job_runner, public_run, settle_exam
 from app.services.pdf_export import ExportHeader, PdfExportService
 from app.services.personalization import PreferenceService
 from app.services.question_revision import QuestionEdit, QuestionRevisionService
@@ -85,7 +85,11 @@ async def _result(db: Database, result: dict[str, Any]) -> QuestionResultOut:
 
 @router.get("/exams/{exam_id}")
 async def get_exam(exam_id: str, db: Database = Depends(get_db)) -> ExamOut:
-    return ExamOut.model_validate(serialize_exam(await ExamStore(db).load(exam_id)))
+    store = ExamStore(db)
+    full = await store.load(exam_id)
+    if await settle_exam(db, full.exam):
+        full = await store.load(exam_id)
+    return ExamOut.model_validate(serialize_exam(full))
 
 
 @router.post("/exams/{exam_id}/review", status_code=status.HTTP_202_ACCEPTED)
