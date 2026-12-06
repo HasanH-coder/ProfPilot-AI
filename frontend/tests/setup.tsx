@@ -50,11 +50,16 @@ vi.mock("@/lib/assessments/actions", () => ({
   saveAssessmentDraft: vi.fn(async () => ({})),
   deleteAssessment: vi.fn(async () => ({})),
 }));
-vi.mock("@/lib/documents/actions", () => ({ recordUploadedDocument: vi.fn(), removeDocument: vi.fn() }));
+vi.mock("@/lib/documents/actions", () => ({
+  recordUploadedDocument: vi.fn(),
+  removeDocument: vi.fn(),
+  tidyAssessmentFiles: vi.fn(async () => undefined),
+}));
 vi.mock("@/lib/sources/actions", () => ({
   findCourseSource: vi.fn(),
   recordCourseSource: vi.fn(),
   removeCourseSource: vi.fn(),
+  tidyCourseSources: vi.fn(async () => ({ removed: [] })),
   getCourseSourceUrl: vi.fn(),
   setAssessmentSourceDocuments: vi.fn(async () => ({})),
 }));

@@ -6,9 +6,11 @@ import { getCurrentProfessor } from "@/lib/auth/current-professor";
 import {
   ASSESSMENT_FILES_BUCKET,
   checkFile,
+  DOCUMENT_CATEGORIES,
   isDocumentCategory,
   type DocumentCategory,
 } from "@/lib/documents/files";
+import { removeUnrecordedFiles } from "@/lib/documents/storage-tidy";
 import { createClient } from "@/lib/supabase/server";
 
 export type RecordDocumentInput = {
@@ -91,6 +93,31 @@ export async function recordUploadedDocument(
   // Pages that list the assessment's files, including ones in the browser's history, show it.
   refresh();
   return { documentId: document.id };
+}
+
+/**
+ * Deletes the files in an assessment's folders that no document records: what an interrupted
+ * upload left there. Runs when the assessment opens; a file that may still be being recorded is
+ * left alone. Nothing to report: what fails is tried again next time.
+ */
+export async function tidyAssessmentFiles(examProjectId: string): Promise<void> {
+  const professor = await getCurrentProfessor();
+  const supabase = await createClient();
+  try {
+    // Row Level Security only returns the assessment if it belongs to this professor.
+    const { data: examProject } = await supabase
+      .from("exam_projects")
+      .select("id")
+      .eq("id", typeof examProjectId === "string" ? examProjectId : "")
+      .maybeSingle();
+    if (!examProject) return;
+    await removeUnrecordedFiles(
+      supabase,
+      DOCUMENT_CATEGORIES.map((category) => `${professor.id}/${examProject.id}/${category}`),
+    );
+  } catch (error) {
+    console.error("Could not tidy assessment files:", error);
+  }
 }
 
 /**

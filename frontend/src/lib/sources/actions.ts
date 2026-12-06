@@ -4,6 +4,7 @@ import { refresh } from "next/cache";
 
 import { getCurrentProfessor } from "@/lib/auth/current-professor";
 import { ASSESSMENT_FILES_BUCKET, checkFile } from "@/lib/documents/files";
+import { removeUnrecordedFiles } from "@/lib/documents/storage-tidy";
 import { SOURCE_COLUMNS, toCourseSource } from "@/lib/sources/queries";
 import type { CourseSource } from "@/lib/sources/types";
 import { createClient } from "@/lib/supabase/server";
@@ -129,6 +130,51 @@ export async function removeCourseSource(documentId: string): Promise<{ error?: 
   if (error) return { error: REMOVE_FAILED };
   refresh();
   return {};
+}
+
+/**
+ * Finishes what an interrupted upload or removal left in the professor's course sources: a removal
+ * that stopped part-way (the source reserved, its file perhaps already gone) is completed, and a file
+ * no source records is deleted. Runs when Sources opens. A reserved source is never in use (the
+ * database refuses to reserve one that is), and a file that may still be being recorded is left alone.
+ * Returns the sources it removed, so the page can stop showing them.
+ */
+export async function tidyCourseSources(): Promise<{ removed: string[] }> {
+  const professor = await getCurrentProfessor();
+  const supabase = await createClient();
+  const storage = supabase.storage.from(ASSESSMENT_FILES_BUCKET);
+  const removed: string[] = [];
+  try {
+    const { data: reserved, error: reservedError } = await supabase
+      .from("documents")
+      .select("id, storage_path")
+      .is("exam_project_id", null)
+      .eq("category", "course_material")
+      .eq("deletion_pending", true);
+    if (reservedError) throw reservedError;
+    for (const document of reserved) {
+      const { error: storageError } = await storage.remove([document.storage_path]);
+      if (storageError) continue; // tried again next time
+      const { data: deleted } = await supabase
+        .from("documents")
+        .delete()
+        .eq("id", document.id)
+        .eq("deletion_pending", true)
+        .select("id");
+      if (deleted?.length) removed.push(document.id);
+    }
+
+    const { data: courses, error: coursesError } = await supabase.from("courses").select("id");
+    if (coursesError) throw coursesError;
+    await removeUnrecordedFiles(
+      supabase,
+      courses.map((course) => `${professor.id}/${course.id}/sources`),
+    );
+  } catch (error) {
+    // Nothing the professor needs to act on: it's tried again the next time Sources opens.
+    console.error("Could not tidy course sources:", error);
+  }
+  return { removed };
 }
 
 export async function getCourseSourceUrl(documentId: string): Promise<{ url?: string; error?: string }> {

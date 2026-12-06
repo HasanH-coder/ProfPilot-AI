@@ -32,7 +32,8 @@ A lecture PDF has every slide's words kept page by page as it's read (from the f
 ## Recovery
 
 - Opening Sources resumes any source left `pending` or `processing`. The backend skips a source it is still reading, and reads one again whose reading was interrupted (for example by a restart). This assumes a single backend process, like the job runner.
-- A removal that stopped part-way leaves the source reserved (`deletion_pending`): it can't be selected, isn't searched, and removing it again finishes the job.
+- A removal that stopped part-way leaves the source reserved (`deletion_pending`): it can't be selected, isn't searched, and removing it again finishes the job. Opening Sources also finishes it (`tidyCourseSources`).
+- A file an interrupted upload left in Storage (uploaded, never recorded, or its clean-up failed) is deleted when Sources opens (a course's `sources` folder) or when the assessment opens (its own folders), once it is an hour old, so an upload still being recorded is never taken. Only files no `documents` row records are touched (`lib/documents/storage-tidy.ts`). Deleting a course clears its folder too.
 
 ## Database rollout
 

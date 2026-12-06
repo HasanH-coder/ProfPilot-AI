@@ -44,6 +44,7 @@ import type {
   StartedRun,
 } from "@/lib/api/types";
 import { BLOOM_LABELS, BLOOM_LEVELS, type BloomLevel } from "@/lib/assessments/draft";
+import { usePolling } from "@/lib/use-polling";
 
 /** A job this page follows besides planning: changing the plan, or writing (one question, or the rest and finishing). */
 type Job = { kind: "changing"; runId: string } | { kind: "writing"; runId: string; number: number | null };
@@ -93,9 +94,10 @@ export function QuestionPlanBuilder({ assessmentId }: { assessmentId: string }) 
   const [reloads, setReloads] = useState(0);
   const load = useCallback(() => setReloads((count) => count + 1), []);
 
-  const refreshPlan = useCallback(async () => {
+  const refreshPlan = useCallback(async (signal?: AbortSignal) => {
     try {
-      setPlan(await apiRequest<QuestionPlan>(`/api/assessments/${assessmentId}/question-plan`));
+      const next = await apiRequest<QuestionPlan>(`/api/assessments/${assessmentId}/question-plan`, { signal });
+      if (!signal?.aborted) setPlan(next);
     } catch {
       // The next refresh or action shows any lasting problem.
     }
@@ -180,11 +182,7 @@ export function QuestionPlanBuilder({ assessmentId }: { assessmentId: string }) 
   // Planned and written questions appear on the page as they are saved.
   const planning = planningRunId !== null || plan?.status === "planning";
   const refreshing = planning || job?.kind === "writing";
-  useEffect(() => {
-    if (!refreshing) return;
-    const timer = setInterval(() => void refreshPlan(), REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [refreshing, refreshPlan]);
+  usePolling(refreshPlan, REFRESH_MS, refreshing); // one refresh at a time, stopped when the page is left
 
   async function startWriting(number: number | null, replace: boolean) {
     setActionError(null);

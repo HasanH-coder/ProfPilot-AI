@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { apiRequest, errorMessage } from "@/lib/api/client";
 import type { LectureKnowledge } from "@/lib/api/types";
 import type { CourseSource, KnowledgeState } from "@/lib/sources/types";
+import { usePolling } from "@/lib/use-polling";
 import { cn } from "@/lib/utils";
 
 const CHECK_MS = 4000;
@@ -40,8 +41,9 @@ export function LectureKnowledgePanel({
   const working = checkedWorking ?? preparing;
   const previousStatus = useRef(source.status);
 
-  const load = useCallback(async () => {
-    const knowledge = await apiRequest<LectureKnowledge>(`/api/documents/${source.id}/knowledge`);
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const knowledge = await apiRequest<LectureKnowledge>(`/api/documents/${source.id}/knowledge`, { signal });
+    if (signal?.aborted) return knowledge;
     setDetails(knowledge);
     // A rebuild runs beside the working profile: show it, and keep checking until it's done.
     setState(knowledge.rebuild?.state === "building" ? "building" : knowledge.state);
@@ -56,18 +58,10 @@ export function LectureKnowledgePanel({
     previousStatus.current = source.status;
   }, [source.status, load]);
 
-  // While it's prepared, built or its pictures are read: check straight away, then now and then until it's done.
+  // While it's prepared, built or its pictures are read: check straight away, then now and then until it's done
+  // (one check at a time, stopped when the page is left).
   const polling = state === "building" || working;
-  useEffect(() => {
-    if (!polling) return;
-    const check = () => void load().catch(() => undefined);
-    const first = setTimeout(check, 0);
-    const timer = setInterval(check, CHECK_MS);
-    return () => {
-      clearTimeout(first);
-      clearInterval(timer);
-    };
-  }, [polling, load]);
+  usePolling(load, CHECK_MS, polling, { immediate: true });
 
   /** Builds the lecture knowledge now: when it failed, or is somehow missing or out of date. */
   async function build() {

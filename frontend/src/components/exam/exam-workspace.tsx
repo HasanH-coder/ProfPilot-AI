@@ -20,6 +20,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError, apiRequest, errorMessage } from "@/lib/api/client";
 import { useRun } from "@/lib/api/runs";
 import type { AiStatus, Exam, Question, StartedRun } from "@/lib/api/types";
+import { usePolling } from "@/lib/use-polling";
 
 /** While the exam is being written, its questions appear here as soon as each is saved. */
 const REFRESH_WHILE_GENERATING_MS = 2000;
@@ -77,16 +78,16 @@ export function ExamWorkspace({ assessmentId }: { assessmentId: string }) {
   }, [assessmentId, reloads]);
 
   // While the exam (or its answer keys) is being written, each question (or key) appears as soon as it is saved.
+  // One refresh at a time; a failed one is tried again next time, or the end of the job reloads it.
   const generating = exam?.status === "generating" || keysRun !== null;
-  useEffect(() => {
-    if (!generating) return;
-    const timer = setInterval(() => {
-      apiRequest<Exam>(`/api/assessments/${assessmentId}/exam`)
-        .then(setExam)
-        .catch(() => undefined); // the next refresh, or the end of the job, reloads it
-    }, REFRESH_WHILE_GENERATING_MS);
-    return () => clearInterval(timer);
-  }, [generating, assessmentId]);
+  usePolling(
+    async (signal) => {
+      const next = await apiRequest<Exam>(`/api/assessments/${assessmentId}/exam`, { signal });
+      if (!signal.aborted) setExam(next);
+    },
+    REFRESH_WHILE_GENERATING_MS,
+    generating,
+  );
 
   const generation = useRun(generationRun, () => {
     setGenerationRun(null);

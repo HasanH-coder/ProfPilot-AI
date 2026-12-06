@@ -23,6 +23,25 @@ export class ApiError extends Error {
 
 const UNREACHABLE =
   "ProfPilot's AI service can't be reached right now. Check your connection, or try again in a moment.";
+const TOO_SLOW = "ProfPilot took too long to answer. Check your connection, or try again in a moment.";
+// How long a request may take before it's given up on, so a hung connection never leaves the page waiting
+// forever. A read is quick; a request that does AI work (a revision, an answer key, a chat turn) can take
+// minutes, as long as the API's own limit on an AI request, with its retries.
+export const READ_TIMEOUT_MS = 60_000;
+export const WORK_TIMEOUT_MS = 12 * 60_000;
+
+/** The caller's signal (if any) and the request's time limit, together. */
+function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  const timeout = AbortSignal.timeout(ms);
+  if (!signal) return timeout;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([signal, timeout]);
+  return signal; // an older browser: the caller's signal still works
+}
+
+/** Whether an error is the request's time limit running out (not the caller cancelling it). */
+function timedOut(error: unknown) {
+  return error instanceof DOMException && error.name === "TimeoutError";
+}
 // Refresh the token when it has less than this left, so long requests don't outlive it.
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
@@ -45,18 +64,20 @@ type RequestOptions = {
   signal?: AbortSignal;
   /** Start long jobs with a fresh token, so it stays valid while they run. */
   freshSession?: boolean;
+  /** How long it may take (reading the reply included). Default: READ_TIMEOUT_MS for a GET, else WORK_TIMEOUT_MS. */
+  timeoutMs?: number;
 };
 
 async function send(
   path: string,
-  { method = "GET", body, signal, freshSession = false }: RequestOptions,
+  { method = "GET", body, signal, freshSession = false, timeoutMs }: RequestOptions,
   accept?: string,
 ) {
   const token = await accessToken(freshSession);
   try {
     return await fetch(`${API_URL}${path}`, {
       method,
-      signal,
+      signal: withTimeout(signal, timeoutMs ?? (method === "GET" ? READ_TIMEOUT_MS : WORK_TIMEOUT_MS)),
       headers: {
         Authorization: `Bearer ${token}`,
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -65,8 +86,19 @@ async function send(
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (error) {
+    if (timedOut(error)) throw new ApiError("timeout", TOO_SLOW, 0);
     if (error instanceof DOMException && error.name === "AbortError") throw error;
     throw new ApiError("network_error", UNREACHABLE, 0);
+  }
+}
+
+/** Reads a reply's body, turning its time limit running out into an ApiError. */
+async function readBody<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (timedOut(error)) throw new ApiError("timeout", TOO_SLOW, 0);
+    throw error;
   }
 }
 
@@ -85,7 +117,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const response = await send(path, options);
   if (!response.ok) throw await errorFrom(response);
   if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  return (await readBody(() => response.json())) as T;
 }
 
 /**
@@ -116,6 +148,7 @@ export async function apiStream<T extends { event: string }>(
       if (done) return;
     }
   } catch (error) {
+    if (timedOut(error)) throw new ApiError("timeout", TOO_SLOW, 0);
     if (error instanceof DOMException && error.name === "AbortError") throw error;
     if (error instanceof SyntaxError) throw new ApiError("error", "ProfPilot's reply couldn't be read. Please try again.", 0);
     throw new ApiError("network_error", UNREACHABLE, 0);
@@ -124,11 +157,12 @@ export async function apiStream<T extends { event: string }>(
 
 /** Downloads a file (e.g. an exam PDF) and saves it with the name the API gives it. */
 export async function apiDownload(path: string): Promise<void> {
-  const response = await send(path, {});
+  // Making a long exam's PDFs takes a while: longer than a read.
+  const response = await send(path, { timeoutMs: 5 * 60_000 });
   if (!response.ok) throw await errorFrom(response);
   const disposition = response.headers.get("Content-Disposition") ?? "";
   const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "exam.pdf";
-  const url = URL.createObjectURL(await response.blob());
+  const url = URL.createObjectURL(await readBody(() => response.blob()));
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;

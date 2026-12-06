@@ -13,6 +13,7 @@ import {
 } from "@/lib/assessments/draft";
 import { getCurrentProfessor } from "@/lib/auth/current-professor";
 import { ASSESSMENT_FILES_BUCKET, DOCUMENT_CATEGORIES } from "@/lib/documents/files";
+import { listFolder } from "@/lib/documents/storage-tidy";
 import { createClient } from "@/lib/supabase/server";
 
 /** Where a draft lives: its exam project, and its folder in Storage. */
@@ -148,10 +149,13 @@ export async function deleteAssessment(examProjectId: string): Promise<{ error?:
   // Every recorded file, plus anything an interrupted upload left in the draft's folder.
   const storage = supabase.storage.from(ASSESSMENT_FILES_BUCKET);
   const paths = new Set(assessment.documents.map((document) => document.storage_path));
-  for (const category of DOCUMENT_CATEGORIES) {
-    const folder = `${professor.id}/${assessment.id}/${category}`;
-    const { data: files } = await storage.list(folder, { limit: 1000 });
-    for (const file of files ?? []) paths.add(`${folder}/${file.name}`);
+  try {
+    for (const category of DOCUMENT_CATEGORIES) {
+      for (const file of await listFolder(supabase, `${professor.id}/${assessment.id}/${category}`)) paths.add(file.path);
+    }
+  } catch (listError) {
+    // Deleting the assessment now could leave files no one can reach: it's tried again instead.
+    return deleteFailure(listError as { message: string });
   }
   if (paths.size > 0) {
     const { error } = await storage.remove([...paths]);

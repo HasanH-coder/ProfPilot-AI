@@ -80,6 +80,7 @@ import {
   type BloomDistribution,
 } from "@/lib/assessments/draft";
 import type { Course } from "@/lib/courses/queries";
+import { tidyAssessmentFiles } from "@/lib/documents/actions";
 import type { DocumentCategory, DocumentFile } from "@/lib/documents/files";
 import { setAssessmentSourceDocuments } from "@/lib/sources/actions";
 import type { CourseSource } from "@/lib/sources/types";
@@ -349,6 +350,11 @@ export function AssessmentForm({ courses, sources = [], saved }: AssessmentFormP
     return result;
   }, [getDraftLocation]);
   const uploads = useDocumentUploads(saved?.files ?? [], getDraft);
+  // Remove any file an interrupted upload left in the draft's folders.
+  const savedId = saved?.examProjectId;
+  useEffect(() => {
+    if (savedId) void tidyAssessmentFiles(savedId).catch(() => undefined);
+  }, [savedId]);
   const uploadedIds = uploads.items.flatMap((item) =>
     item.documentId ? [item.documentId] : [],
   );

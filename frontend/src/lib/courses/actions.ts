@@ -5,6 +5,8 @@ import { refresh } from "next/cache";
 
 import { getCurrentProfessor } from "@/lib/auth/current-professor";
 import type { Course } from "@/lib/courses/queries";
+import { ASSESSMENT_FILES_BUCKET } from "@/lib/documents/files";
+import { listFolder } from "@/lib/documents/storage-tidy";
 import { createClient } from "@/lib/supabase/server";
 
 export type CourseFormState = {
@@ -69,7 +71,7 @@ export async function updateCourse(
 }
 
 export async function deleteCourse(courseId: string): Promise<{ error?: string }> {
-  await getCurrentProfessor();
+  const professor = await getCurrentProfessor();
 
   const supabase = await createClient();
   // Keep source records and private Storage objects from becoming detached.
@@ -90,6 +92,20 @@ export async function deleteCourse(courseId: string): Promise<{ error?: string }
     .select("id");
   if (error) return failure("delete", error);
   if (data.length === 0) return { error: "This course no longer exists." };
+
+  // The course had no sources, so any file left in its folder is one an interrupted upload left behind.
+  // With the course gone, no upload can be recorded there any more, so all of it goes.
+  try {
+    const files = await listFolder(supabase, `${professor.id}/${courseId}/sources`);
+    if (files.length > 0) {
+      const { error: storageError } = await supabase.storage
+        .from(ASSESSMENT_FILES_BUCKET)
+        .remove(files.map((file) => file.path));
+      if (storageError) throw storageError;
+    }
+  } catch (cleanUpError) {
+    console.error("Could not remove files left in a deleted course's folder:", cleanUpError);
+  }
 
   refresh();
   return {};

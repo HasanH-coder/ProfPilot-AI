@@ -1,7 +1,7 @@
 "use client";
 
 import { Clock, ExternalLink, FileCheck2, LoaderCircle, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { FileDropzone } from "@/components/assessment/file-dropzone";
 import { FileTypeIcon } from "@/components/assessment/file-type-icon";
@@ -15,6 +15,7 @@ import {
   getCourseSourceUrl,
   recordCourseSource,
   removeCourseSource,
+  tidyCourseSources,
 } from "@/lib/sources/actions";
 import type { CourseSource, CourseWithSources, SourceStatus } from "@/lib/sources/types";
 import { createClient } from "@/lib/supabase/client";
@@ -26,6 +27,15 @@ export function CourseSourcesLibrary({ initialCourses, professorId }: { initialC
   const [activity, setActivity] = useState<Record<string, string>>({});
   // The sources being brought up to date for AI work (null while Sources is still asking).
   const [preparing, setPreparing] = useState<Set<string> | null>(null);
+  // Aborted when the page is left, so no status check goes on (or is sent) after it.
+  const page = useRef<AbortController | null>(null);
+  // Sources whose reading is being followed: each is checked by one loop only.
+  const following = useRef(new Set<string>());
+  useEffect(() => {
+    const controller = new AbortController();
+    page.current = controller;
+    return () => controller.abort();
+  }, []);
 
   function updateSource(courseId: string, source: CourseSource) {
     setCourses((current) =>
@@ -105,20 +115,25 @@ export function CourseSourcesLibrary({ initialCourses, professorId }: { initialC
   }
 
   async function pollSource(courseId: string, source: CourseSource) {
-    // Every 1.5 seconds, for up to 10 minutes (a scanned lecture takes a while to transcribe).
-    for (let attempt = 0; attempt < 400; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      try {
-        const status = await apiRequest<StatusReply>(`/api/documents/${source.id}/status`);
-        const updated = { ...source, ...status };
-        updateSource(courseId, updated);
+    const signal = page.current?.signal;
+    if (!signal || signal.aborted || following.current.has(source.id)) return; // already followed (or the page left)
+    following.current.add(source.id);
+    try {
+      // Every 1.5 seconds after the last check, for up to 10 minutes (a scanned lecture takes a while to transcribe).
+      for (let attempt = 0; attempt < 400; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (signal.aborted) return;
+        const status = await apiRequest<StatusReply>(`/api/documents/${source.id}/status`, { signal });
+        updateSource(courseId, { ...source, ...status });
         if (status.status === "ready" || status.status === "failed") {
           setActivity((current) => ({ ...current, [courseId]: status.status === "ready" ? `${source.name} is ready.` : status.error || `Couldn't read ${source.name}.` }));
           return;
         }
-      } catch {
-        return;
       }
+    } catch {
+      // The page was left, or the service can't be reached: the source's state shows on the next visit.
+    } finally {
+      following.current.delete(source.id);
     }
   }
 
@@ -145,6 +160,18 @@ export function CourseSourcesLibrary({ initialCourses, professorId }: { initialC
         setPreparing(new Set()); // the files still work; they're prepared on the next visit
       }
     })();
+  }, []);
+
+  // Finish what an interrupted upload or removal left behind; a source whose removal it completes leaves the list.
+  useEffect(() => {
+    void tidyCourseSources()
+      .then(({ removed }) => {
+        if (removed.length === 0) return;
+        setCourses((current) =>
+          current.map((course) => ({ ...course, sources: course.sources.filter((source) => !removed.includes(source.id)) })),
+        );
+      })
+      .catch(() => undefined); // tried again next time
   }, []);
 
   async function openSource(source: CourseSource) {

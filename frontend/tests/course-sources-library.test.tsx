@@ -3,7 +3,7 @@ import { render } from "vitest-browser-react";
 
 import { CourseSourcesLibrary } from "@/components/sources/course-sources-library";
 import { apiRequest } from "@/lib/api/client";
-import { removeCourseSource } from "@/lib/sources/actions";
+import { removeCourseSource, tidyCourseSources } from "@/lib/sources/actions";
 import type { CourseSource, CourseWithSources } from "@/lib/sources/types";
 
 import { professor } from "./fixtures";
@@ -62,6 +62,13 @@ test("when the AI service can't be reached, an uploaded file says so truthfully 
   await expect
     .poll(() => vi.mocked(apiRequest).mock.calls.filter(([path]) => path === "/api/documents/waiting/processing").length)
     .toBe(2);
+});
+
+test("a source whose removal stopped part-way is finished when Sources opens, and leaves the list", async () => {
+  vi.mocked(tidyCourseSources).mockResolvedValueOnce({ removed: ["ready"] });
+  const screen = await render(<CourseSourcesLibrary initialCourses={courses} professorId={professor.id} />);
+  await expect.element(screen.getByText("Lecture 1.pdf")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Lecture 2.pdf")).toBeVisible();
 });
 
 test("a source an assessment still uses explains why it can't be removed", async () => {
