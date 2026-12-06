@@ -436,22 +436,15 @@ class QuestionPlanService:
             await self._save(record.id, latest)
         return exam
 
-    async def _clear(self, exam_id: str, numbers: set[int]) -> None:
-        """Deletes the written questions at these planned numbers, in every version."""
-        full = await self.store.load(exam_id)
-        for row in full.questions:
-            if row["position"] in numbers:
-                await self.store.delete_question(row["id"])
-
     async def write(self, assessment_id: str, number: int, run: RunContext) -> None:
-        """Writes (or rewrites) one planned question. The quality check runs when the exam is finished."""
+        """Writes (or rewrites) one planned question. The quality check runs when the exam is finished.
+        A question already written there is replaced only once the new one is written (see write_slots)."""
         ctx = await load_planning_context(self.db, assessment_id)
         _, state = await self._state(assessment_id)
         slot = state.slot(number)
         exam = await self._exam_of(assessment_id, state)
         if exam is None:
             raise ConflictError("This plan's exam no longer exists. Write the question again.", code="exam_missing")
-        await self._clear(exam["id"], {number})
         await self.store.update_exam(exam["id"], {"plan": state.plan.model_dump(), "status": "building", "error_message": None})
         async with timed("question_plan.write", self.usage):
             await ExamGenerationService(self.db, self.ai, self.usage).write_slots(ctx, exam["id"], state.plan, [slot], run=run)
@@ -468,13 +461,15 @@ class QuestionPlanService:
         exam = await self._exam_of(assessment_id, state)
         if exam is None:
             raise ConflictError("This plan's exam no longer exists. Generate it again.", code="exam_missing")
-        await self._clear(exam["id"], set(state.outdated))
+        rewrite = frozenset(state.outdated)
         await self.store.update_exam(exam["id"], {"plan": state.plan.model_dump(), "status": "generating", "error_message": None})
+        # Outdated questions stay (and stay marked) until their replacements are written: a failed
+        # generation loses nothing, and finishing again rewrites them.
+        await ExamGenerationService(self.db, self.ai, self.usage).run_full(assessment_id, exam["id"], run, rewrite=rewrite)
         async with plan_lock(assessment_id):
             _, latest = await self._state(assessment_id)
-            latest.outdated = []
+            latest.outdated = [item for item in latest.outdated if item not in rewrite]
             await self._save(assessment_id, latest)
-        await ExamGenerationService(self.db, self.ai, self.usage).run_full(assessment_id, exam["id"], run)
 
 
 def edited(slot: PlannedQuestion, values: dict[str, Any]) -> PlannedQuestion:

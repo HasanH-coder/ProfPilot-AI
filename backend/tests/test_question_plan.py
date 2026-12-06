@@ -4,6 +4,7 @@ the exam from the same page."""
 import asyncio
 
 from app.ai.prompts import DataFramer, generator_instructions, planner_instructions
+from app.core.errors import AIServiceError
 from app.schemas.ai import ExamPlan
 from app.services.jobs import job_runner
 from app.services.question_plan import changed_numbers, stop_planning
@@ -282,9 +283,76 @@ def test_changing_a_written_questions_plan_marks_it_until_it_is_rewritten(api, s
     assert edit(api, assessment_id, 2, topic="Another").json()["questions"][1]["outdated"] is False
 
     rewritten = write(api, assessment_id, 1)["questions"][0]
-    assert rewritten["outdated"] is False and rewritten["written"]["id"] != first_id
+    # Rewritten in place: the same question, its previous wording kept as a revision to restore.
+    assert rewritten["outdated"] is False and rewritten["written"]["id"] == first_id
+    revisions = api.get(f"/api/questions/{first_id}/revisions", headers=auth()).json()
+    assert [r["source"] for r in revisions] == ["ai_revision"]
     exam = api.get(f"/api/assessments/{assessment_id}/exam", headers=auth()).json()
     assert len(exam["questions"]) == 1
+
+
+def _fail_writing(ai) -> None:
+    ai.on("generate_questions", lambda _call: AIServiceError("The AI service is busy."))
+
+
+def test_a_failed_rewrite_keeps_the_question_and_its_history(api, supabase, db_a, ai):
+    assessment_id = approved(api, supabase, db_a)
+    make_plan(api, assessment_id)
+    first = write(api, assessment_id, 1)["questions"][0]["written"]
+    second = write(api, assessment_id, 1)["questions"][0]["written"]  # one revision: the first wording
+    assert second["id"] == first["id"]
+
+    _fail_writing(ai)
+    started = api.post(f"/api/assessments/{assessment_id}/question-plan/1/question", json={}, headers=auth())
+    assert wait_for_run(api, started.json()["run"]["id"])["status"] == "failed"
+
+    kept = get_plan(api, assessment_id)["questions"][0]["written"]
+    assert kept["id"] == second["id"] and kept["prompt"] == second["prompt"]
+    revisions = api.get(f"/api/questions/{kept['id']}/revisions", headers=auth()).json()
+    assert len(revisions) == 1 and revisions[0]["snapshot"]["prompt"] == first["prompt"]
+
+
+def test_a_failed_finish_keeps_outdated_questions_marked_to_rewrite_next_time(api, supabase, db_a, ai):
+    assessment_id = approved(api, supabase, db_a)
+    make_plan(api, assessment_id)
+    outdated = write(api, assessment_id, 2)["questions"][1]["written"]
+    edit(api, assessment_id, 2, topic="Something else")
+    writer = ai.handlers["generate_questions"]
+
+    _fail_writing(ai)
+    started = api.post(f"/api/assessments/{assessment_id}/question-plan/exam", json={}, headers=auth())
+    assert wait_for_run(api, started.json()["run"]["id"])["status"] == "failed"
+    second = get_plan(api, assessment_id)["questions"][1]
+    assert second["outdated"] is True
+    assert second["written"]["id"] == outdated["id"] and second["written"]["prompt"] == outdated["prompt"]
+
+    ai.on("generate_questions", writer)
+    exam = finish(api, assessment_id)
+    rewritten = next(q for q in exam["questions"] if q["position"] == 2)
+    assert rewritten["id"] == outdated["id"] and rewritten["revisionCount"] == 1
+    assert get_plan(api, assessment_id)["questions"][1]["outdated"] is False
+
+
+def test_a_rewritten_question_gets_new_equivalents_in_the_other_versions(api, supabase, db_a, ai):
+    assessment = run(seed_assessment(db_a, duration_minutes=90, number_of_versions=2))
+    run(seed_document(supabase, db_a, assessment["id"]))
+    interpret_and_approve(api, assessment["id"])
+    make_plan(api, assessment["id"])
+    exam = finish(api, assessment["id"])
+    for _ in range(50):  # the other version is written in the background
+        exam = api.get(f"/api/assessments/{assessment['id']}/exam", headers=auth()).json()
+        if len(exam["questions"]) == 2 * len(get_plan(api, assessment["id"])["questions"]):
+            break
+        run(asyncio.sleep(0.05))
+    primary, other = (version["id"] for version in exam["versions"])
+    before = next(q for q in exam["questions"] if q["versionId"] == other and q["position"] == 1)
+
+    edit(api, assessment["id"], 1, topic="Something else")
+    write(api, assessment["id"], 1)
+    after = api.get(f"/api/assessments/{assessment['id']}/exam", headers=auth()).json()
+    # The old equivalent (written from the old question) is gone until the versions are written again.
+    assert not any(q["id"] == before["id"] for q in after["questions"])
+    assert any(q["versionId"] == primary and q["position"] == 1 for q in after["questions"])
 
 
 def test_finishing_writes_the_rest_and_rewrites_outdated_ones_without_keys(api, supabase, db_a, ai):
@@ -300,7 +368,9 @@ def test_finishing_writes_the_rest_and_rewrites_outdated_ones_without_keys(api, 
     assert not any(question["hasAnswerKey"] for question in exam["questions"])
     ids = {q["position"]: q["id"] for q in exam["questions"]}
     assert len(ids) == len(planned["questions"])
-    assert ids[1] == kept and ids[2] != outdated
+    assert ids[1] == kept and ids[2] == outdated  # rewritten in place, its old wording kept as a revision
+    rewritten = next(q for q in exam["questions"] if q["position"] == 2)
+    assert rewritten["revisionCount"] == 1 and rewritten["status"] == "draft"
     # The plan the professor worked on is the one written: never planned again.
     assert len(ai.calls_for("plan_exam")) == plans_made
     assert get_plan(api, assessment_id)["exam"]["status"] == "ready"

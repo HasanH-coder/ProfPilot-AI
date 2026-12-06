@@ -969,11 +969,12 @@ class ExamGenerationService:
 
     # -- Full generation -----------------------------------------------------------
 
-    async def run_full(self, assessment_id: str, exam_id: str, run: RunContext) -> None:
-        """The whole pipeline for an exam row that already exists (status generating)."""
+    async def run_full(self, assessment_id: str, exam_id: str, run: RunContext, *, rewrite: frozenset[int] = frozenset()) -> None:
+        """The whole pipeline for an exam row that already exists (status generating). `rewrite`: planned
+        numbers whose written questions are replaced (each only once its new question is written)."""
         try:
             async with timed("full_generation", self.usage):
-                await self._run_full(assessment_id, exam_id, run)
+                await self._run_full(assessment_id, exam_id, run, rewrite)
         except AppError as error:
             await self._fail(exam_id, error.message)
             raise
@@ -981,7 +982,7 @@ class ExamGenerationService:
             await self._fail(exam_id, "Generation stopped because of an unexpected problem.")
             raise
 
-    async def _run_full(self, assessment_id: str, exam_id: str, run: RunContext) -> None:
+    async def _run_full(self, assessment_id: str, exam_id: str, run: RunContext, rewrite: frozenset[int]) -> None:
         ctx = await load_planning_context(self.db, assessment_id)
         full = await self.store.load(exam_id)
 
@@ -1001,7 +1002,7 @@ class ExamGenerationService:
 
         await run.stage("generating_questions")
         existing = {q["position"] for q in full.version_questions(full.primary_version["id"])}
-        missing = [q for q in plan.questions if q.number not in existing]
+        missing = [q for q in plan.questions if q.number not in existing or q.number in rewrite]
         await self.write_slots(ctx, exam_id, plan, missing, run=run)
 
         # The professor reads the exam as soon as its questions are written. The other versions follow in the
@@ -1027,14 +1028,23 @@ class ExamGenerationService:
         *,
         run: RunContext | None = None,
     ) -> None:
-        """Writes these planned questions into the exam's first version, each at its planned number."""
+        """Writes these planned questions into the exam's first version, each at its planned number.
+
+        A slot that already has a question is rewritten only once its replacement has been written: the
+        question is changed in place, with its previous wording saved as a revision (so it can be restored),
+        and its equivalents in the other versions are removed to be written again from it. A failed or
+        cancelled rewrite leaves the saved question and its history as they were."""
         if not slots:
             return
         full = await self.store.load(exam_id)
         slides = ctx.slides
         primary = full.primary_version
         batches = _batches(slots, settings.max_concurrent_generation_calls)
-        written = [q["prompt"] for q in full.version_questions(primary["id"])]
+        current = full.version_questions(primary["id"])
+        numbers = {slot.number for slot in slots}
+        replacing = {q["position"]: q for q in current if q["position"] in numbers}
+        # The questions being rewritten aren't questions to avoid repeating.
+        written = [q["prompt"] for q in current if q["position"] not in numbers]
         sections = sorted(full.sections, key=lambda s: s["position"])
 
         async def generate(batch: list[PlannedQuestion]) -> None:
@@ -1043,21 +1053,21 @@ class ExamGenerationService:
             for slot in batch:
                 content = next(content for number, content in questions if number == slot.number)
                 section = sections[slot.section_index] if slot.section_index < len(sections) else sections[-1]
-                row = await self.store.insert_question(
-                    exam_id,
-                    primary["id"],
-                    {
-                        **content_to_row(
-                            content,
-                            excerpt_refs=refs,
-                            allowed_figures=ctx.figure_ids,
-                            topic_refs=slides.sources(slot.source_pages)
-                            + topic_sources(slot.knowledge_refs, ctx.documents, ctx.knowledge),
-                        ),
-                        "position": slot.number,
-                        "section_id": section["id"],
-                    },
-                )
+                values = {
+                    **content_to_row(
+                        content,
+                        excerpt_refs=refs,
+                        allowed_figures=ctx.figure_ids,
+                        topic_refs=slides.sources(slot.source_pages)
+                        + topic_sources(slot.knowledge_refs, ctx.documents, ctx.knowledge),
+                    ),
+                    "section_id": section["id"],
+                }
+                previous = replacing.get(slot.number)
+                if previous is None:
+                    row = await self.store.insert_question(exam_id, primary["id"], {**values, "position": slot.number})
+                else:
+                    row = await self._replace_planned(full, previous, values, slot.number)
                 written.append(row["prompt"])
             if run is not None:
                 await run.heartbeat()
@@ -1066,6 +1076,25 @@ class ExamGenerationService:
         # planned number as its position, so the order never depends on timing.
         async with timed("full_generation.questions", self.usage):
             await gather_limited(settings.max_concurrent_generation_calls, [generate(batch) for batch in batches])
+
+    async def _replace_planned(
+        self, full: FullExam, previous: dict[str, Any], values: dict[str, Any], number: int
+    ) -> dict[str, Any]:
+        """Puts a newly written question in place of the one at its slot, keeping the old one as a revision."""
+        row = await self.store.change_question(
+            previous, {**values, "status": "draft"}, source="ai_revision", instruction="Rewritten from the question plan"
+        )
+        if row is None:
+            raise ConflictError(
+                f"Question {number} changed while it was being rewritten, so your version was kept. "
+                "Write it again to replace it.",
+                code="question_changed",
+            )
+        # Its equivalents were written from the old question: they're written again from this one.
+        for twin in full.questions:
+            if twin["slot_id"] == previous["slot_id"] and twin["id"] != previous["id"]:
+                await self.store.delete_question(twin["id"])
+        return row
 
     async def _write_batch(
         self, ctx: GenerationContext, plan: ExamPlan, batch: list[PlannedQuestion], written: list[str]
