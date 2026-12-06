@@ -493,11 +493,18 @@ def parse_docx(data: bytes) -> ParsedDocument:
                 buffer.append(text)
         elif isinstance(block, Table):
             for row in block.rows:
-                cells = [normalize_text(cell.text) for cell in row.cells]
-                # Merged cells repeat; keep each value once per row.
-                unique = list(dict.fromkeys(cell for cell in cells if cell))
-                if unique:
-                    buffer.append(" | ".join(unique))
+                # A horizontally merged cell is returned once per grid column it spans, as the
+                # same underlying <w:tc>: keep it once. Distinct cells that merely hold the same
+                # value ("A | 5 | 5") and empty cells keep their column position.
+                seen: set[int] = set()
+                cells: list[str] = []
+                for cell in row.cells:
+                    if id(cell._tc) in seen:
+                        continue
+                    seen.add(id(cell._tc))
+                    cells.append(normalize_text(cell.text))
+                if any(cells):
+                    buffer.append(" | ".join(cells))
     flush()
     return ParsedDocument(units=units)
 

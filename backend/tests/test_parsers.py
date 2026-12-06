@@ -112,6 +112,41 @@ def test_docx_sections_follow_headings():
     assert chunks[0].location_label == "Section: Week 1: Probability"
 
 
+def _docx_table_text(build) -> str:
+    document = docx.Document()
+    build(document)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return parse_document(buffer.getvalue(), DOCX).units[0].text
+
+
+def test_docx_table_keeps_equal_values_in_distinct_cells():
+    def build(document):
+        table = document.add_table(rows=2, cols=3)
+        for cell, text in zip(table.rows[0].cells, ["Item", "Before", "After"], strict=True):
+            cell.text = text
+        for cell, text in zip(table.rows[1].cells, ["A", "5", "5"], strict=True):
+            cell.text = text
+
+    text = _docx_table_text(build)
+    assert "Item | Before | After" in text
+    assert "A | 5 | 5" in text
+
+
+def test_docx_table_merged_cells_appear_once_and_empty_cells_keep_their_column():
+    def build(document):
+        table = document.add_table(rows=2, cols=3)
+        merged = table.cell(0, 0).merge(table.cell(0, 1))
+        merged.text = "Model"
+        table.cell(0, 2).text = "Error"
+        table.cell(1, 0).text = "SVM"
+        table.cell(1, 2).text = "0.1"
+
+    text = _docx_table_text(build)
+    assert "Model | Error" in text
+    assert "SVM | | 0.1" in text
+
+
 def test_text_files_in_common_encodings():
     assert "café" in parse_document("Notes about café data".encode("cp1252"), TXT).units[0].text
     assert "Σ" in parse_document("Sum Σ".encode("utf-8-sig"), TXT).units[0].text
