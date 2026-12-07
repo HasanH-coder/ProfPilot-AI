@@ -87,7 +87,7 @@ export async function getSources(): Promise<CourseSource[]> {
   // A source whose removal didn't finish can't be selected any more.
   const { data, error } = await sourcesQuery(supabase).eq("deletion_pending", false);
   if (error) throw new Error(`Could not load course sources: ${error.message}`);
-  return data.map(toCourseSource);
+  return data.map((row) => toCourseSource(row));
 }
 
 export async function getAssessmentSourceDocumentIds(assessmentId: string): Promise<string[]> {

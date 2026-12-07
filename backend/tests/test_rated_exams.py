@@ -132,7 +132,7 @@ def test_a_file_still_being_read_waits(api, ai, db_a):
     listing(ai)
     response = create(api, document["id"])
     assert response.status_code == 409
-    assert response.json()["code"] == "document_not_ready"
+    assert response.json()["error"]["code"] == "document_not_ready"
 
 
 def test_the_ai_is_shown_only_what_students_really_did(api, ai, db_a):
