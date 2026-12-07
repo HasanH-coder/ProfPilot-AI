@@ -584,6 +584,35 @@ def embed_text(text: str, dimensions: int = 1536) -> list[float]:
 Handler = Callable[[dict[str, Any]], Any]
 
 
+def shown_questions(text: str) -> list[tuple[int, str, dict[str, str]]]:
+    """The questions a blind solver was shown: (number, prompt, {choice id: text}), as render_question lays them out."""
+    questions: list[tuple[int, str, dict[str, str]]] = []
+    for block in re.split(r"\n(?=Q\d+ \[)", text):
+        head = re.match(r"(?:.*\n)*?Q(\d+) \[[^\]]*\]\n", block)
+        if not head:
+            continue
+        lines = block[head.end() :].split("\n")
+        choices = {m.group(1): m.group(2) for line in lines if (m := re.match(r"  ([A-H])\. (.*)$", line))}
+        prompt = "\n".join(line for line in lines if not re.match(r"  ([A-H])\. ", line))
+        questions.append((int(head.group(1)), prompt, choices))
+    return questions
+
+
+def blind_solver(pick: Callable[[str], str], *, ambiguous: bool = False) -> "Handler":
+    """A check_answer_keys handler that answers each question with the choice whose text `pick(prompt)` gives."""
+    from app.services.key_check import BlindAnswer, BlindAnswers
+
+    def handle(call: dict[str, Any]) -> BlindAnswers:
+        answers = []
+        for number, prompt, choices in shown_questions(call["input"]):
+            wanted = pick(prompt)
+            choice = next((cid for cid, text in choices.items() if text.strip() == wanted.strip()), next(iter(choices)))
+            answers.append(BlindAnswer(number=number, choice=choice, more_than_one_defensible=ambiguous))
+        return BlindAnswers(answers=answers)
+
+    return handle
+
+
 class FakeAI:
     """Implements the OpenAIService methods with scripted, recorded responses."""
 
@@ -625,7 +654,11 @@ class FakeAI:
         text = input if isinstance(input, str) else _flatten(input)
         call = {"purpose": purpose, "instructions": instructions, "input": text, "schema": schema, "effort": effort}
         call["model"] = model
+        call["cache_key"] = _.get("cache_key")
         self.calls.append(call)
+        if purpose == "check_answer_keys" and purpose not in self.handlers:
+            # A test that doesn't script the blind key check sees it unavailable: keys are written unchecked.
+            raise AIServiceError("No answer-key check scripted.", code="ai_unavailable")
         if purpose not in self.handlers:
             raise AssertionError(f"FakeAI has no handler for {purpose!r}")
         result = self.handlers[purpose](call)
@@ -666,16 +699,29 @@ class FakeAI:
         validate=None,
         usage=None,
         model=None,
+        cache_key=None,
     ):
         # What the model was shown (pages, pictures), recorded before the handler runs, so a handler
         # can read it (e.g. how many page images it was given).
         self.pending_files = files
-        result = await self.parse(
-            purpose=purpose, instructions=instructions, input=text, schema=schema, effort=effort, validate=validate, usage=usage
-        )
-        self.calls[-1]["files"] = files
-        self.calls[-1]["model"] = model
-        return result
+        call_index = len(self.calls)
+        try:
+            return await self.parse(
+                purpose=purpose,
+                instructions=instructions,
+                input=text,
+                schema=schema,
+                effort=effort,
+                validate=validate,
+                usage=usage,
+                model=model,
+                cache_key=cache_key,
+            )
+        finally:
+            # Calls running at the same time (a key and its blind check) each keep their own record.
+            if call_index < len(self.calls):
+                self.calls[call_index]["files"] = files
+                self.calls[call_index]["model"] = model
 
     async def embed(self, texts, *, usage=None):
         self.embedded_texts.extend(texts)

@@ -800,8 +800,12 @@ def generator_instructions(framer: DataFramer, *, choices: int = 4, keys: bool =
         "the answer is a definition of a boundary, every choice describes a boundary-like idea), never "
         "a different kind of thing that is obviously wrong; avoid 'all of the above', and use 'none of the "
         "above' only when the professor's previous exams use it and it is a fair choice; vary the position "
-        "of the correct answer across questions. A choice is text, a value or a formula: never a table "
-        "(put a table students compare in the stem). "
+        "of the correct answer across questions. Leave no cue a student could use without knowing the answer: "
+        "the correct choice is not the longest or the most qualified one; absolute words ('always', 'never', "
+        "'guarantees') are not only in wrong choices; the correct choice doesn't repeat the stem's words when "
+        "the others don't; and when choices combine statements ('I and III'), every statement appears in about "
+        "as many choices as the others, so the correct combination isn't the one most choices share. "
+        "A choice is text, a value or a formula: never a table (put a table students compare in the stem). "
         + (
             "'answer' states the correct choice and why; 'explanation' says why each distractor is wrong. "
             "choices and correct_choice are null for every other type, and MCQs have no subparts."
@@ -994,12 +998,26 @@ def answer_key_instructions(framer: DataFramer) -> str:
         "null. A question with parts gets one entry in subparts per part, in order, with the part's label, its "
         "answer and its own rubric adding up to the part's points (the question's rubric may then be null). "
         "If a question can't be keyed as written (two defensible choices, no correct choice, missing "
-        "information), still give the best key and say exactly what is wrong in notes; otherwise notes is null.",
+        "information), still give the best key and say exactly what is wrong in notes; otherwise notes is null. "
+        "Write answers, solutions and explanations for students and markers: never mention how the question "
+        "was made (a revised or original item, a plan, a Bloom's or cognitive level, the professor).",
         FORMULA_FIDELITY,
         GROUNDING,
         PROFESSOR_RULES,
         CLEAR_WORDING,
         FORMATTING,
+    )
+
+
+def blind_solver_instructions(framer: DataFramer) -> str:
+    return preamble(
+        framer,
+        "TASK. You are a careful student who has studied the course material. Answer each multiple-choice "
+        "question given: work it out yourself from the material, its slides and the case it builds on, then give "
+        "the id of the one choice you are surest is correct (one of the listed ids), with the question's number. "
+        "Set more_than_one_defensible to true only when a well-prepared student could defend two choices as "
+        "correct, or none, from the material as written.",
+        FORMULA_FIDELITY,
     )
 
 

@@ -23,6 +23,7 @@ from typing import Any
 
 from app.ai.openai_service import OpenAIService, Usage
 from app.ai.prompts import DataFramer, reviewer_instructions
+from app.core.config import settings
 from app.db.supabase import Database
 from app.domain import distribution
 from app.schemas.ai import QuestionFix, ReviewIssue, ReviewOutput
@@ -42,6 +43,7 @@ from app.services.exam_store import (
     row_to_content,
     similar,
 )
+from app.services.key_check import KeyChecker
 from app.services.lecture_knowledge import professor_formula_text, traced_to_professor, unverified_refs
 from app.services.slides import REVIEW_IMAGES, image_parts, question_slides, render_question_sources, slide_images
 
@@ -370,6 +372,9 @@ class ExamReviewService:
         values = self._fix_values(row, fix)
         if not values:
             return None
+        if "correct_choice" in values and not await self._blind_solve_agrees(row, values["correct_choice"]):
+            # The reviewer saw the key it judged; a new key is applied only when a solve that didn't agrees.
+            return None
         fixed = {**row, **values}
         content = row_to_content(fixed)
         if set(question_problems(content)) - set(question_problems(row_to_content(row))):
@@ -386,6 +391,13 @@ class ExamReviewService:
             return None
         # The revision and the change are saved together (None when the question changed meanwhile).
         return await self.store.change_question(row, values, source="ai_review_fix", instruction=f"Quality check: {reason}")
+
+    async def _blind_solve_agrees(self, row: dict[str, Any], choice: str) -> bool:
+        """Whether the reasoning model, solving the question without seeing any key, picks `choice`."""
+        solves = await KeyChecker(self.ai, self.usage).solve(
+            [row], model=settings.reasoning_model, effort="medium", salt="review"
+        )
+        return 0 in solves and solves[0].choice == choice
 
     @staticmethod
     def _fix_values(row: dict[str, Any], fix: QuestionFix) -> dict[str, Any] | None:

@@ -343,6 +343,20 @@ class JobRunner:
                 logger.warning("Heartbeat of job %s failed: %s", context.run_id, type(error).__name__)
 
     async def _finish(self, context: RunContext, status: str, message: str | None) -> None:
+        usage = context.usage
+        cost = usage.estimated_cost()
+        # What the job cost, for budgets and to see the prompt cache working (sizes only, never content).
+        logger.info(
+            "Job %s %s: %d in (%d cached, %d cache writes) / %d out (%d reasoning) tokens, %s",
+            context.run_id,
+            status,
+            usage.input_tokens,
+            usage.cached_input_tokens,
+            usage.cache_write_tokens,
+            usage.output_tokens,
+            usage.reasoning_tokens,
+            f"~${cost:.3f}" if cost is not None else "cost unknown",
+        )
         try:
             await context.db.update(
                 "ai_runs",

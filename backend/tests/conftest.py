@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import get_ai, get_db
 from app.core import limits
+from app.core.config import settings
 from app.core.errors import AuthenticationError
 from app.main import app
 from app.services import realtime_session
@@ -45,6 +46,12 @@ def db_b(supabase: FakeSupabase) -> FakeDatabase:
 def _reset_rate_limits() -> None:
     realtime_session._recent.clear()
     limits.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_cache_stagger(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake calls have no prompt cache to wait for (tests of the stagger set it themselves)."""
+    monkeypatch.setattr(settings, "generation_cache_stagger_seconds", 0.0)
 
 
 @pytest.fixture

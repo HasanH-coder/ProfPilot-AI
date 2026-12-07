@@ -9,7 +9,9 @@ wording. A question changed after its key was written keeps that key, marked out
 (needs_solution_review), until the key is written again or the professor fixes it by hand.
 """
 
+import asyncio
 import logging
+import re
 from typing import Any
 
 from app.ai.openai_service import OpenAIService, Usage, gather_limited
@@ -22,6 +24,7 @@ from app.services.document_retrieval import DocumentRetrievalService, assign_ref
 from app.services.exam_generation import GenerationContext, load_generation_context, question_effort
 from app.services.exam_store import ExamStore, FullExam, has_answer_key, render_question, row_to_content
 from app.services.jobs import RunContext
+from app.services.key_check import KeyChecker
 from app.services.slides import WRITER_IMAGES, image_parts, question_slides, render_question_sources, slide_images
 
 logger = logging.getLogger("profpilot.answer_keys")
@@ -79,6 +82,28 @@ def key_problems(batch: AnswerKeyBatch, rows: list[dict[str, Any]]) -> list[str]
                 problems.append(f"{label} needs a worked solution or model answer.")
             if not key.rubric or abs(sum(item.points for item in key.rubric) - points) > _POINTS_TOLERANCE:
                 problems.append(f"{label}'s rubric must add up to {points:g} points.")
+    return problems
+
+
+# ProfPilot's own words, which students and markers shouldn't read in a key: "the revised item requires…".
+_INTERNAL_TEXT = re.compile(
+    r"\b(revised|original)\s+(item|question|version|wording)\b|\bthis item\b|\bbloom'?s\b"
+    r"|\bcognitive level\b|\b(exam|question) plan\b|\bas planned\b",
+    re.IGNORECASE,
+)
+
+
+def internal_text_problems(batch: AnswerKeyBatch) -> list[str]:
+    """Keys that talk about how the question was made instead of answering it."""
+    problems = []
+    for key in batch.keys:
+        texts = [key.answer, key.solution, key.explanation or "", *(part.answer for part in key.subparts or [])]
+        found = next((match.group(0) for text in texts if (match := _INTERNAL_TEXT.search(text))), None)
+        if found:
+            problems.append(
+                f"Question {key.number}'s key says '{found}': write it for students and markers, without "
+                "mentioning how the question was made."
+            )
     return problems
 
 
@@ -144,6 +169,8 @@ class AnswerKeyService:
         self.ai = ai
         self.usage = usage or Usage()
         self.store = ExamStore(db)
+        # One data-marker code for the job, so its requests share their instructions and can be cached.
+        self.framer = DataFramer()
 
     async def write_one(self, question_id: str) -> dict[str, Any]:
         """Writes (or writes again) one question's answer key, from the question as it is saved. An approved
@@ -205,7 +232,7 @@ class AnswerKeyService:
         self, ctx: GenerationContext, full: FullExam, rows: list[dict[str, Any]]
     ) -> list[tuple[dict[str, Any], str | None]]:
         """Writes the keys of these questions in one request and saves each one whose question is unchanged."""
-        framer = DataFramer()
+        framer = self.framer
         slides = ctx.slides
         cited = question_slides(rows, slides)
         images = await slide_images(
@@ -223,6 +250,7 @@ class AnswerKeyService:
         )
         sections = {section["id"]: section for section in full.sections}
         listing = []
+        cases = []
         for number, row in enumerate(rows, start=1):
             section = sections.get(row.get("section_id"))
             case = (
@@ -231,34 +259,65 @@ class AnswerKeyService:
                 if section and section.get("instructions")
                 else ""
             )
+            cases.append(case)
             listing.append(case + render_question(row, number, include_key=False))
-        batch = await self.ai.parse_with_files(
-            purpose="write_answer_keys",
-            instructions=answer_key_instructions(framer),
-            text="\n\n".join(
-                part
-                for part in [
-                    "APPROVED BRIEF\n" + ctx.enhanced_prompt,
-                    render_question_sources(cited, slides, framer),
-                    render_excerpts(excerpts, framer, title="RELEVANT COURSE MATERIAL"),
-                    "THE QUESTIONS, AS THE PROFESSOR SAVED THEM (application data)\n"
-                    + framer.block("questions", "questions", "\n\n".join(listing)),
-                    "Write their answer keys now.",
-                ]
-                if part
+        sources = "\n\n".join(
+            part
+            for part in [
+                render_question_sources(cited, slides, framer),
+                render_excerpts(excerpts, framer, title="RELEVANT COURSE MATERIAL"),
+            ]
+            if part
+        )
+        files = image_parts(images, slides)
+        mcqs = [index for index, row in enumerate(rows) if row["type"] == "mcq" and row.get("choices")]
+        # The solver reads each question with the case it builds on, like students do.
+        solved = [{**rows[index], "prompt": cases[index] + rows[index]["prompt"]} for index in mcqs]
+        checker = KeyChecker(self.ai, self.usage, framer)
+        # The key and a first, blind solve of each multiple-choice question are written at the same time.
+        batch, first = await asyncio.gather(
+            self.ai.parse_with_files(
+                purpose="write_answer_keys",
+                instructions=answer_key_instructions(framer),
+                text="\n\n".join(
+                    part
+                    for part in [
+                        "APPROVED BRIEF\n" + ctx.enhanced_prompt,
+                        sources,
+                        "THE QUESTIONS, AS THE PROFESSOR SAVED THEM (application data)\n"
+                        + framer.block("questions", "questions", "\n\n".join(listing)),
+                        "Write their answer keys now.",
+                    ]
+                    if part
+                ),
+                files=files,
+                schema=AnswerKeyBatch,
+                effort=_effort(rows),
+                max_output_tokens=24_000,
+                validate=lambda result: (
+                    key_problems(result, rows) or _formula_problems(ctx, rows, result) or internal_text_problems(result)
+                ),
+                usage=self.usage,
             ),
-            files=image_parts(images, slides),
-            schema=AnswerKeyBatch,
-            effort=_effort(rows),
-            max_output_tokens=24_000,
-            validate=lambda result: key_problems(result, rows) or _formula_problems(ctx, rows, result),
-            usage=self.usage,
+            checker.solve(solved, context=sources, files=files, model=settings.light_model),
         )
         keys = {key.number: key for key in batch.keys}
+        disputes = await checker.disputes(
+            solved,
+            [(keys[index + 1].correct_choice or "").strip().upper() for index in mcqs],
+            first,
+            context=sources,
+            files=files,
+        )
+        notes_by_number = {mcqs[position] + 1: note for position, note in disputes.items()}
         saved: list[tuple[dict[str, Any], str | None]] = []
         for number, row in enumerate(rows, start=1):
             key = keys[number]
             values = key_values(row, key)
+            if dispute := notes_by_number.get(number):
+                # Saved with the key, where the professor reads it: the key itself is the professor's call.
+                values["explanation"] = "\n\n".join(part for part in [values.get("explanation"), dispute] if part)
+                key = key.model_copy(update={"notes": "\n".join(part for part in [key.notes, dispute] if part)})
             if has_answer_key(row):
                 # The key it replaces stays in the question's history.
                 updated = await self.store.change_question(

@@ -20,6 +20,7 @@ import pydantic
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
+from app.ai.pricing import estimate_cost
 from app.core.config import settings
 from app.core.errors import AIBusyError, AIServiceError, AITimeoutError, AppError
 from app.core.limits import ai_slot
@@ -52,11 +53,39 @@ class Usage:
     embedding_calls: int = 0
     retrievals: int = 0
     purposes: list[str] = field(default_factory=list)
+    # Input tokens read from OpenAI's prompt cache (billed at a fraction of the price), input tokens written to
+    # it, and output tokens spent reasoning; all included in the totals above.
+    cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    # Tokens by model, for the cost estimate: model -> [input, cached input, cache writes, output].
+    by_model: dict[str, list[int]] = field(default_factory=dict)
 
-    def add(self, input_tokens: int, output_tokens: int) -> None:
+    def add(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        *,
+        model: str | None = None,
+        cached: int = 0,
+        cache_write: int = 0,
+        reasoning: int = 0,
+    ) -> None:
         self.input_tokens += max(0, input_tokens)
         self.output_tokens += max(0, output_tokens)
+        self.cached_input_tokens += max(0, cached)
+        self.cache_write_tokens += max(0, cache_write)
+        self.reasoning_tokens += max(0, reasoning)
         self.calls += 1
+        if model:
+            tokens = self.by_model.setdefault(model, [0, 0, 0, 0])
+            for index, value in enumerate((input_tokens, cached, cache_write, output_tokens)):
+                tokens[index] += max(0, value)
+
+    def estimated_cost(self) -> float | None:
+        """What these tokens cost in US dollars at list prices (see app/ai/pricing.py); None when a model's
+        price isn't known."""
+        return estimate_cost(self.by_model)
 
     def model_call(self, purpose: str) -> None:
         self.model_calls += 1
@@ -116,6 +145,7 @@ class OpenAIService:
         usage: Usage | None = None,
         model: str | None = None,
         on_text: Callable[[str], Awaitable[None]] | None = None,
+        cache_key: str | None = None,
     ) -> T:
         """Asks the reasoning model (or `model`) for an answer that matches `schema` exactly.
 
@@ -125,6 +155,9 @@ class OpenAIService:
 
         `on_text`: called with the reply's text so far (a JSON prefix) while the first answer is
         written, so a page can show each finished part at once. A repair is not streamed.
+
+        `cache_key`: sent as prompt_cache_key, so requests that share a long prefix (a job's parallel batches)
+        reach the same cache.
         """
         messages: list[dict[str, Any]] = (
             [{"role": "user", "content": [{"type": "input_text", "text": input}]}] if isinstance(input, str) else list(input)
@@ -160,6 +193,8 @@ class OpenAIService:
                 "max_output_tokens": max_output_tokens,
                 "store": False,
             }
+            if cache_key:
+                request["prompt_cache_key"] = cache_key
             try:
                 if on_text is not None and attempt == 0:
                     response = await _patiently(purpose, lambda request=request: self._stream(request, on_text))
@@ -174,7 +209,7 @@ class OpenAIService:
             except openai.OpenAIError as error:
                 raise _translate_error(error, purpose) from error
 
-            self._record_usage(purpose, response, usage, started)
+            self._record_usage(purpose, response, usage, started, request["model"])
             refusal = _refusal_text(response)
             if refusal:
                 raise AIServiceError(
@@ -272,7 +307,7 @@ class OpenAIService:
                 )
             except openai.OpenAIError as error:
                 raise _translate_error(error, purpose) from error
-            self._record_usage(purpose, response, usage, started)
+            self._record_usage(purpose, response, usage, started, model or settings.reasoning_model)
 
             function_calls = [item for item in response.output if getattr(item, "type", None) == "function_call"]
             if not function_calls:
@@ -319,6 +354,7 @@ class OpenAIService:
         validate: Validator[T] | None = None,
         usage: Usage | None = None,
         model: str | None = None,
+        cache_key: str | None = None,
     ) -> T:
         """Structured output from images or PDF pages (e.g. a scanned exam, a lecture's pages)."""
         content: list[dict[str, Any]] = [{"type": "input_text", "text": text}, *files]
@@ -333,6 +369,7 @@ class OpenAIService:
             validate=validate,
             usage=usage,
             model=model,
+            cache_key=cache_key,
         )
 
     # -- Embeddings ------------------------------------------------------------
@@ -357,7 +394,7 @@ class OpenAIService:
             if usage is not None:
                 usage.embedding_calls += 1
                 if result.usage is not None:
-                    usage.add(result.usage.prompt_tokens, 0)
+                    usage.add(result.usage.prompt_tokens, 0, model=settings.embedding_model)
         return vectors
 
     # -- Realtime (voice) --------------------------------------------------------
@@ -379,21 +416,37 @@ class OpenAIService:
     # -- Internals -----------------------------------------------------------------
 
     @staticmethod
-    def _record_usage(purpose: str, response: Any, usage: Usage | None, started: float) -> None:
+    def _record_usage(purpose: str, response: Any, usage: Usage | None, started: float, model: str = "") -> None:
         response_usage = getattr(response, "usage", None)
         input_tokens = getattr(response_usage, "input_tokens", 0) or 0
         output_tokens = getattr(response_usage, "output_tokens", 0) or 0
+        input_details = getattr(response_usage, "input_tokens_details", None)
+        cached = _count(input_details, "cached_tokens")
+        written = _count(input_details, "cache_write_tokens")
+        reasoning = _count(getattr(response_usage, "output_tokens_details", None), "reasoning_tokens")
         if usage is not None:
-            usage.add(input_tokens, output_tokens)
+            usage.add(input_tokens, output_tokens, model=model, cached=cached, cache_write=written, reasoning=reasoning)
             usage.model_call(purpose)
-        # Purpose, size and time only: never prompts, files or answers.
+        # Purpose, model, size and time only: never prompts, files or answers.
         logger.info(
-            "%s: %s in / %s out tokens, %.1fs",
+            "%s: %s, %s in (%s cached, %s cache writes) / %s out (%s reasoning) tokens, %.1fs",
             purpose,
+            model or "?",
             input_tokens,
+            cached,
+            written,
             output_tokens,
+            reasoning,
             time.monotonic() - started,
         )
+
+
+def _count(details: Any, name: str) -> int:
+    """A token count from a usage-details object or dict (0 when the API doesn't report it)."""
+    value = details.get(name) if isinstance(details, dict) else getattr(details, name, None)
+    if value is None and not isinstance(details, dict):
+        value = (getattr(details, "model_extra", None) or {}).get(name)
+    return int(value) if isinstance(value, int | float) else 0
 
 
 def _refusal_text(response: Any) -> str | None:
@@ -513,21 +566,35 @@ def _batches(texts: Sequence[str]) -> list[list[str]]:
     return batches
 
 
-async def gather_limited(limit: int, coroutines: Sequence[Awaitable[Any]]) -> list[Any]:
+async def gather_limited(
+    limit: int, coroutines: Sequence[Awaitable[Any]], *, finish_others: bool = False, stagger: float = 0.0
+) -> list[Any]:
     """Runs coroutines concurrently, at most `limit` at a time, keeping order.
 
     If one fails, the others are cancelled (so nothing keeps writing after a
-    job has failed) and the original error is raised.
+    job has failed) and the original error is raised. With `finish_others`, the
+    others run to the end first (their results are kept by their own side
+    effects, such as saved questions), and then the first error is raised.
+
+    `stagger`: seconds the others wait after the first starts, so they can read
+    the prompt prefix it has just cached instead of each paying for it in full.
     """
     semaphore = asyncio.Semaphore(max(1, limit))
     results: list[Any] = [None] * len(coroutines)
+    errors: list[BaseException] = []
 
     async def run(index: int, coroutine: Awaitable[Any]) -> None:
         started = False
         try:
+            if index and stagger > 0:
+                await asyncio.sleep(stagger)
             async with semaphore:
                 started = True
                 results[index] = await coroutine
+        except Exception as error:
+            if not finish_others:
+                raise
+            errors.append(error)
         finally:
             if not started and hasattr(coroutine, "close"):
                 coroutine.close()  # cancelled before it began
@@ -536,8 +603,10 @@ async def gather_limited(limit: int, coroutines: Sequence[Awaitable[Any]]) -> li
         async with asyncio.TaskGroup() as group:
             for index, coroutine in enumerate(coroutines):
                 group.create_task(run(index, coroutine))
-    except BaseExceptionGroup as errors:
-        raise _first_error(errors) from None
+    except BaseExceptionGroup as group_errors:
+        raise _first_error(group_errors) from None
+    if errors:
+        raise errors[0]
     return results
 
 

@@ -27,13 +27,16 @@ async def timed(operation: str, usage: "Usage") -> AsyncIterator[None]:
     started = time.monotonic()
     model_calls, embedding_calls, retrievals = usage.model_calls, usage.embedding_calls, usage.retrievals
     purposes = len(usage.purposes)
+    tokens = (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens)
+    cost = usage.estimated_cost() or 0.0
     outcome = "failed"
     try:
         yield
         outcome = ""
     finally:
+        spent = usage.estimated_cost()
         logger.info(
-            "%s: %.0f ms%s, %d model call(s) [%s], %d embedding call(s), %d retrieval(s)",
+            "%s: %.0f ms%s, %d model call(s) [%s], %d embedding call(s), %d retrieval(s), %d in (%d cached) / %d out tokens, ~%s",
             operation,
             (time.monotonic() - started) * 1000,
             f" ({outcome})" if outcome else "",
@@ -41,4 +44,8 @@ async def timed(operation: str, usage: "Usage") -> AsyncIterator[None]:
             ", ".join(usage.purposes[purposes:]),
             usage.embedding_calls - embedding_calls,
             usage.retrievals - retrievals,
+            usage.input_tokens - tokens[0],
+            usage.cached_input_tokens - tokens[1],
+            usage.output_tokens - tokens[2],
+            f"${spent - cost:.3f}" if spent is not None else "cost unknown",
         )

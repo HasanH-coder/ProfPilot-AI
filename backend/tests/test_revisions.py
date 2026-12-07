@@ -5,6 +5,7 @@ import asyncio
 from app.core.errors import AIServiceError
 from app.schemas.ai import QuestionFix, ReviewIssue, ReviewOutput
 from app.services import exam_generation
+from tests.fakes import blind_solver
 from tests.helpers import auth, wait_for_run
 from tests.model import well_behaved_batch
 from tests.seed import seed_assessment, seed_document
@@ -222,11 +223,16 @@ def test_quality_check_applies_only_safe_fixes(api, supabase, db_a, ai):
         )
 
     ai.on("review_exam", review)
+    # A solve that doesn't see any key agrees with the reviewer's new key, so it is applied.
+    new_text = next(c["text"] for c in wrong_key["choices"] if c["id"] == new_choice)
+    ai.on("check_answer_keys", blind_solver(lambda _prompt: new_text))
     started = api.post(f"/api/exams/{exam['id']}/review", headers=auth())
     assert wait_for_run(api, started.json()["run"]["id"])["status"] == "succeeded"
     reviewed = api.get(f"/api/exams/{exam['id']}", headers=auth()).json()
     by_id = {q["id"]: q for q in reviewed["questions"]}
     assert by_id[wrong_key["id"]]["correctChoice"] == new_choice  # safe fix applied
+    solves = ai.calls_for("check_answer_keys")
+    assert solves and all("Correct choice:" not in call["input"] for call in solves)  # it never sees a key
     assert by_id[locked["id"]]["correctChoice"] == locked["correctChoice"]  # locked: reported only
     assert by_id[subjective["id"]]["prompt"] == subjective["prompt"]  # a different question: never applied
     assert by_id[subjective["id"]]["cognitiveLevel"] == real_level
@@ -236,6 +242,38 @@ def test_quality_check_applies_only_safe_fixes(api, supabase, db_a, ai):
     assert reviewed["reviewStatus"] == "needs_attention"
     revisions = api.get(f"/api/questions/{wrong_key['id']}/revisions", headers=auth()).json()
     assert revisions[0]["source"] == "ai_review_fix"
+
+
+def test_a_reviewer_key_change_a_blind_solve_rejects_is_not_applied(api, supabase, db_a, ai):
+    exam = ready_exam(api, supabase, db_a)
+    wrong_key = next(q for q in version_a(exam) if q["type"] == "mcq")
+    new_choice = next(c["id"] for c in wrong_key["choices"] if c["id"] != wrong_key["correctChoice"])
+    kept_text = next(c["text"] for c in wrong_key["choices"] if c["id"] == wrong_key["correctChoice"])
+    empty = dict.fromkeys(["cognitive_level", "correct_choice", "prompt", "answer", "solution", "rubric"])
+    ai.on(
+        "review_exam",
+        lambda _call: ReviewOutput(
+            summary="Problems found.",
+            estimated_total_minutes=80,
+            issues=[
+                ReviewIssue(
+                    question_number=wrong_key["number"],
+                    version_label="A",
+                    severity="critical",
+                    category="answer_key",
+                    message="The marked answer is wrong.",
+                    fix=QuestionFix(**{**empty, "kind": "correct_answer_key", "correct_choice": new_choice}),
+                )
+            ],
+        ),
+    )
+    # The blind solve picks the key as it is: the reviewer's change is reported, not applied.
+    ai.on("check_answer_keys", blind_solver(lambda _prompt: kept_text))
+    started = api.post(f"/api/exams/{exam['id']}/review", headers=auth())
+    assert wait_for_run(api, started.json()["run"]["id"])["status"] == "succeeded"
+    reviewed = api.get(f"/api/exams/{exam['id']}", headers=auth()).json()
+    assert next(q for q in reviewed["questions"] if q["id"] == wrong_key["id"])["correctChoice"] == wrong_key["correctChoice"]
+    assert [issue["fixApplied"] for issue in reviewed["review"]["issues"] if issue["source"] == "ai"] == [False]
 
 
 def test_generation_that_stops_halfway_keeps_saved_questions_and_resumes(api, supabase, db_a, ai, monkeypatch):

@@ -17,6 +17,7 @@ halfway the finished questions are kept and generation can resume.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -44,6 +45,7 @@ from app.core.timing import timed
 from app.db.supabase import Database
 from app.domain import distribution
 from app.domain.exam_style import StyleNumbers, length_problems, mix_problems, style_numbers
+from app.domain.item_flaws import arrange_choices
 from app.domain.setup import BLOOM_PRESETS
 from app.schemas.ai import (
     COGNITIVE_LEVELS,
@@ -998,12 +1000,20 @@ def variant_problems(batch: VariantBatch | VariantDraftBatch, sources: dict[int,
     return problems
 
 
+def cache_key(assessment_id: str, kind: str) -> str:
+    """The prompt_cache_key of an assessment's parallel requests of one kind: not its id, which stays here."""
+    return f"pp-{kind}-" + hashlib.sha256(assessment_id.encode()).hexdigest()[:24]
+
+
 class ExamGenerationService:
     def __init__(self, db: Database, ai: OpenAIService, usage: Usage) -> None:
         self.db = db
         self.ai = ai
         self.usage = usage
         self.store = ExamStore(db)
+        # One data-marker code for the whole job (still random, so a file can't forge it): its requests then
+        # share their instructions and exam context word for word, which OpenAI's prompt cache needs.
+        self.framer = DataFramer()
 
     # -- Full generation -----------------------------------------------------------
 
@@ -1114,7 +1124,14 @@ class ExamGenerationService:
         # planned number as its position, so the order never depends on timing.
         try:
             async with timed("full_generation.questions", self.usage):
-                await gather_limited(settings.max_concurrent_generation_calls, [generate(batch) for batch in batches])
+                # A batch that fails doesn't stop the others: what they write is saved, and generating again
+                # writes only the questions still missing.
+                await gather_limited(
+                    settings.max_concurrent_generation_calls,
+                    [generate(batch) for batch in batches],
+                    finish_others=True,
+                    stagger=settings.generation_cache_stagger_seconds,
+                )
         finally:
             # Also when some batches failed: those written are saved.
             await self.store.mark_content_changed(exam_id)
@@ -1142,7 +1159,7 @@ class ExamGenerationService:
         self, ctx: GenerationContext, plan: ExamPlan, batch: list[PlannedQuestion], written: list[str]
     ) -> tuple[list[tuple[int, QuestionContent]], list[Excerpt]]:
         """Writes planned questions without their answer keys: (number, question as stored) pairs."""
-        framer = DataFramer()
+        framer = self.framer
         retrieval = DocumentRetrievalService(self.db, self.ai, self.usage)
         refs = [ref for slot in batch for ref in slot.knowledge_refs]
         pages = [ref for slot in batch for ref in slot.source_pages]
@@ -1196,6 +1213,7 @@ class ExamGenerationService:
             schema=DraftBatch,
             effort=batch_effort(batch),
             max_output_tokens=48_000,
+            cache_key=cache_key(ctx.record.id, "questions"),
             validate=lambda result: (
                 batch_problems(result, batch, others, choices=ctx.mcq_choices, style=ctx.style_numbers)
                 + ctx.formula_problems((f"Question {q.number}", as_content(q)) for q in result.questions)
@@ -1204,7 +1222,8 @@ class ExamGenerationService:
             ),
             usage=self.usage,
         )
-        return [(q.number, as_content(q)) for q in batch_result.questions], excerpts
+        # The choices are put in a fair order in code: the writer's own order favours the middle positions.
+        return [(q.number, arrange_choices(as_content(q))) for q in batch_result.questions], excerpts
 
     async def create_missing_variants(self, ctx: GenerationContext, exam_id: str) -> None:
         """Gives every other version an equivalent of each question it is missing."""
@@ -1233,7 +1252,12 @@ class ExamGenerationService:
             have = {q["slot_id"] for q in full.version_questions(version["id"])}
             todo = [q for q in sources if q["slot_id"] not in have]
             work.extend(make(todo[i : i + _BATCH_SIZE], version) for i in range(0, len(todo), _BATCH_SIZE))
-        await gather_limited(settings.max_concurrent_generation_calls, work)
+        await gather_limited(
+            settings.max_concurrent_generation_calls,
+            work,
+            finish_others=True,
+            stagger=settings.generation_cache_stagger_seconds,
+        )
 
     async def write_variants(
         self,
@@ -1244,7 +1268,7 @@ class ExamGenerationService:
         *,
         source_label: str = "A",
     ) -> list[tuple[dict[str, Any], QuestionContent]]:
-        framer = DataFramer()
+        framer = self.framer
         source_version = full.version_by_label(source_label) or full.primary_version
         numbers = {q["id"]: n for n, q in enumerate(full.version_questions(source_version["id"]), start=1)}
         sources = {numbers.get(q["id"], i + 1): q for i, q in enumerate(group)}
@@ -1270,6 +1294,7 @@ class ExamGenerationService:
             schema=VariantDraftBatch,
             effort="medium",
             max_output_tokens=40_000,
+            cache_key=cache_key(ctx.record.id, "variants"),
             validate=lambda batch: (
                 variant_problems(batch, sources)
                 + ctx.formula_problems(
@@ -1278,7 +1303,7 @@ class ExamGenerationService:
             ),
             usage=self.usage,
         )
-        return [(sources[v.source_number], as_content(v.question)) for v in result.variants]
+        return [(sources[v.source_number], arrange_choices(as_content(v.question))) for v in result.variants]
 
     async def _fail(self, exam_id: str, message: str) -> None:
         try:

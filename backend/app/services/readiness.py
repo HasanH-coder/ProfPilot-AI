@@ -16,7 +16,13 @@ professor to confirm (see answerKeys, and the export endpoint).
 from typing import Any
 
 from app.domain import distribution
+from app.domain.item_flaws import mcq_flaws, position_counts
 from app.services.exam_store import FullExam, has_answer_key, integrity_leaks, leak_text, row_to_content
+from app.services.key_check import KEY_DISPUTE
+
+# One letter holding more than this share of a version's keyed MCQs (when it has at least this many).
+_POSITION_MAX_SHARE = 0.5
+_POSITION_MIN_QUESTIONS = 6
 
 
 def readiness(full: FullExam) -> dict[str, Any]:
@@ -75,6 +81,42 @@ def readiness(full: FullExam) -> dict[str, Any]:
                 + leak_text(kind, revealing + 1, helped + 1, text)
                 + ".",
                 f"Change question {revealing + 1} (e.g. name it, or use other values) or question {helped + 1}.",
+            )
+
+    # Multiple-choice cues and flaws, found in code (see app/domain/item_flaws.py): worth a look, never blocking.
+    for version in full.versions:
+        prefix = f"Version {version['label']}: " if len(full.versions) > 1 else ""
+        rows = full.version_questions(version["id"])
+        flawed = [(number, flaws) for number, row in enumerate(rows, start=1) if (flaws := mcq_flaws(row))]
+        if flawed:
+            add(
+                f"item_flaws_{version['label']}",
+                "warning",
+                f"{prefix}{len(flawed)} multiple-choice question(s) may give their answer away or read awkwardly.",
+                "; ".join(
+                    f"Q{number} {flaws[0].message}" + (f" (+{len(flaws) - 1} more)" if len(flaws) > 1 else "")
+                    for number, flaws in flawed[:10]
+                ),
+            )
+        positions = position_counts(rows)
+        keyed = sum(positions.values())
+        if keyed >= _POSITION_MIN_QUESTIONS and max(positions.values()) > _POSITION_MAX_SHARE * keyed:
+            letter = max(positions, key=positions.__getitem__)
+            add(
+                f"answer_positions_{version['label']}",
+                "info",
+                f"{prefix}{positions[letter]} of {keyed} multiple-choice answers are {letter}.",
+                "Students who guess one letter would gain; consider reordering some choices.",
+            )
+        disputed = [number for number, row in enumerate(rows, start=1) if KEY_DISPUTE in (row.get("explanation") or "")]
+        if disputed:
+            add(
+                f"key_disputes_{version['label']}",
+                "warning",
+                f"{prefix}{len(disputed)} answer key(s) disagree with an independent check.",
+                "Check the key of "
+                + ", ".join(f"Q{number}" for number in disputed[:20])
+                + ": two independent solves chose another answer.",
             )
 
     if len(full.versions) > 1 and primary:
