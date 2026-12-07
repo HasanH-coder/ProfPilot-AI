@@ -192,3 +192,14 @@ Real `.env` files are ignored by git; never commit secrets or API keys.
 
 - Password reset and profile editing
 - The other AI agents (lectures and slides, course knowledge, email, planning, research) and the orchestrator
+
+## Future work
+
+A literature review of AI question generation, quality evaluation and AI cost ([full report](docs/research/exam-generation-quality-and-cost.md)) found that ProfPilot's design (an approved spec, an editable plan, writing grounded in the lectures, answer keys written separately, and an independent review) follows the best-supported approach. Current models write items that separate strong and weak students about as well as faculty-written ones, but roughly one item in five to ten still has a flaw, and about 5% have a wrong key or a second defensible answer. The next steps, in priority order:
+
+- **Measure cost per exam:** log tokens per AI call (including cached and reasoning tokens) and add up the cost of each exam.
+- **Make prompt caching work:** each prompt starts with a fresh random security marker, so parallel calls can't share OpenAI's cached prompt prefix; one marker per job, placed after the shared instructions, would cut the cost of that shared input substantially.
+- **Build an evaluation set:** 8–12 real lecture decks with 150–300 generated questions rated by professors, so that quality can be measured and every later change checked against it.
+- **Check answer keys blind:** solve each question independently without seeing its key, test every option for a second defensible answer, and change a key only when a second independent solve agrees (otherwise flag it to the professor).
+- **Catch more flaws in code:** rule-based checks for common item-writing flaws, and duplicate detection by meaning, including against the professor's previous exams.
+- **Treat difficulty as an estimate:** AI difficulty labels barely match how students actually do; real per-question results from finalized exams would calibrate them.
