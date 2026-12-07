@@ -7,7 +7,8 @@
 -- Each question's level comes from, strongest first:
 --   measured   the professor entered the share of students who answered it correctly; the level is
 --              computed from that share in code (see backend/app/domain/difficulty_scale.py)
---   rated      the professor chose the level from experience
+--   rated      the professor chose the level: from experience, or over the level a share suggested
+--              (the share is then kept for reference)
 --   predicted  ProfPilot's own expectation for a question it wrote; nobody has checked it. It is shown
 --              to the professor but never used as evidence of how students perform.
 
@@ -84,11 +85,13 @@ create table public.rated_questions (
     check (difficulty is null or difficulty in ('easy', 'medium', 'hard')),
   constraint rated_questions_basis_valid
     check (basis is null or basis in ('measured', 'rated', 'predicted')),
-  -- A level always says where it came from, and a share of students is always "measured".
+  -- A level always says where it came from. "measured" has a share of students (the level follows from it);
+  -- "rated" is the professor's own call, with or without a share they overrode; "predicted" has no share.
   constraint rated_questions_basis_matches check (
     (difficulty is null and basis is null and percent_correct is null)
     or (difficulty is not null and basis = 'measured' and percent_correct is not null)
-    or (difficulty is not null and basis in ('rated', 'predicted') and percent_correct is null)
+    or (difficulty is not null and basis = 'rated')
+    or (difficulty is not null and basis = 'predicted' and percent_correct is null)
   ),
   constraint rated_questions_position_unique unique (rated_exam_id, position)
 );

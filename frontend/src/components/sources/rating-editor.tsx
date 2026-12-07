@@ -15,11 +15,12 @@ import { cn } from "@/lib/utils";
 type Draft = { percent: string; level: Level | null };
 
 function draftOf(question: RatedQuestion): Draft {
-  if (question.basis === "measured" && question.percentCorrect !== null) {
-    return { percent: String(question.percentCorrect), level: null };
-  }
-  // A predicted level is only a suggestion: it becomes the professor's rating once they choose it.
-  return { percent: "", level: question.basis === "rated" ? question.difficulty : null };
+  // A predicted level is only ProfPilot's guess: it becomes the professor's rating once they choose it.
+  const own = question.basis === "measured" || question.basis === "rated";
+  return {
+    percent: question.percentCorrect !== null ? String(question.percentCorrect) : "",
+    level: own ? question.difficulty : null,
+  };
 }
 
 /** The share typed, as a number, or null when empty. NaN when it isn't a valid share. */
@@ -31,11 +32,12 @@ function parsePercent(text: string): number | null {
 
 const sameDraft = (a: Draft, b: Draft) => a.percent.trim() === b.percent.trim() && a.level === b.level;
 
-const BASIS_TEXT = {
+const BASIS_TEXT: Record<"measured" | "rated" | "overridden" | "predicted", string> = {
   measured: "From student results",
   rated: "Your rating",
+  overridden: "Your rating",
   predicted: "ProfPilot's guess, not checked",
-} as const;
+};
 
 type RatingEditorProps = {
   exam: RatedExam;
@@ -68,8 +70,8 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
       const ratings: QuestionRating[] = changed.map((question) => {
         const { percent, level } = draft(question);
         const share = parsePercent(percent);
-        // A share decides the level; a level is only sent when there is no share.
-        return { questionId: question.id, percentCorrect: share, difficulty: share === null ? level : null };
+        // The level shown is sent with the share: the one the share suggests, or the professor's own choice.
+        return { questionId: question.id, percentCorrect: share, difficulty: level };
       });
       const reply = await apiRequest<RatedExam>(`/api/rated-exams/${exam.id}/ratings`, { method: "PUT", body: { ratings } });
       onSaved(reply);
@@ -88,8 +90,8 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
         <p className="font-medium text-foreground">How hard was each question for your students?</p>
         <p className="mt-1">
           Enter the share of students who answered it correctly (for a question with several marks, the class average
-          as a share of its marks) and ProfPilot works out the level. Don&apos;t have the numbers? Pick a level from
-          experience instead.
+          as a share of its marks) and ProfPilot fills in the level. You can still pick a different level if you know
+          better, or pick one without a number.
         </p>
         <p className="mt-1">
           {LEVELS.map((level) => `${LEVEL_LABELS[level]}: ${LEVEL_RANGES[level]}`).join(" · ")}
@@ -101,9 +103,10 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
           const current = draft(question);
           const share = parsePercent(current.percent);
           const computed = share !== null && !Number.isNaN(share) ? levelForPercent(share) : null;
-          const shown = computed ?? current.level;
+          const shown = current.level;
           const predicted = question.basis === "predicted" && share === null && current.level === null ? question.difficulty : null;
-          const basis = computed ? "measured" : current.level ? "rated" : predicted ? "predicted" : null;
+          const overridden = computed !== null && shown !== null && shown !== computed;
+          const basis = overridden ? "overridden" : computed && shown === computed ? "measured" : shown ? "rated" : predicted ? "predicted" : null;
           return (
             <li key={question.id} className="grid gap-3 p-3 sm:grid-cols-[minmax(0,1fr)_auto]">
               <div className="min-w-0">
@@ -129,7 +132,12 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
                       value={current.percent}
                       aria-label={`Percent of students who answered question ${question.label} correctly`}
                       aria-invalid={Number.isNaN(share)}
-                      onChange={(event) => setDraft(question, { percent: event.target.value, level: null })}
+                      // Typing a share fills in the level it suggests (the professor may still change it).
+                      onChange={(event) => {
+                        const typed = parsePercent(event.target.value);
+                        const suggested = typed !== null && !Number.isNaN(typed) ? levelForPercent(typed) : null;
+                        setDraft(question, { percent: event.target.value, level: suggested ?? (typed === null ? current.level : null) });
+                      }}
                     />
                   </label>
                   <div role="group" aria-label={`Level of question ${question.label}`} className="inline-flex overflow-hidden rounded-lg border">
@@ -138,14 +146,13 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
                         key={level}
                         type="button"
                         aria-pressed={shown === level}
-                        // With a share typed, the level follows it; clear the share to choose a level by hand.
-                        disabled={computed !== null}
                         className={cn(
-                          "px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-default",
-                          shown === level ? "bg-primary text-primary-foreground" : "hover:bg-muted disabled:hover:bg-transparent",
+                          "px-2.5 py-1 text-xs font-medium transition-colors",
+                          shown === level ? "bg-primary text-primary-foreground" : "hover:bg-muted",
                           predicted === level && shown === null && "bg-muted text-muted-foreground italic",
                         )}
-                        onClick={() => setDraft(question, { percent: "", level: current.level === level ? null : level })}
+                        // Keeps the share: with one typed, choosing another level overrides what it suggests.
+                        onClick={() => setDraft(question, { ...current, level: current.level === level && computed === null ? null : level })}
                       >
                         {LEVEL_LABELS[level]}
                       </button>
@@ -155,6 +162,8 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
                 <p className="text-[11px] text-muted-foreground" aria-live="polite">
                   {Number.isNaN(share) ? (
                     <span className="text-destructive">Enter a number from 0 to 100.</span>
+                  ) : basis === "overridden" && computed ? (
+                    `${LEVEL_LABELS[computed]} by the share; you chose ${LEVEL_LABELS[shown!]}`
                   ) : basis ? (
                     BASIS_TEXT[basis]
                   ) : (

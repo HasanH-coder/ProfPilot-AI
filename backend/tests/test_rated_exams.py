@@ -230,3 +230,45 @@ def test_an_assessment_reads_the_rated_exams_instead_of_its_own_uploads(api, ai,
     assert {d.id for d in run(context.list_documents(assessment["id"]))} == {own["id"]}
     record = run(context.get_assessment(assessment["id"]))
     assert run(RatedExamService(db_a).calibration_for_assessment(record)) is None
+
+
+def test_the_professor_can_change_the_level_a_percentage_suggests(api, ai, db_a):
+    course = run(seed_course(db_a))
+    document = seed_previous_exam(db_a, course["id"])
+    listing(ai)
+    exam = create(api, document["id"]).json()
+    question = exam["questions"][0]["id"]
+    saved = api.put(
+        f"/api/rated-exams/{exam['id']}/ratings",
+        json={"ratings": [{"questionId": question, "percentCorrect": 20, "difficulty": "medium"}]},
+        headers=auth(),
+    ).json()
+    first = saved["questions"][0]
+    assert (first["percentCorrect"], first["difficulty"], first["basis"]) == (20.0, "medium", "rated")
+
+
+def test_two_professors_teaching_the_same_course_never_share_ratings(api, ai, db_a, db_b):
+    # Each professor has their own course row, even with the same code and name.
+    course_a = run(seed_course(db_a, code="CMPS 297U"))
+    course_b = run(seed_course(db_b, code="CMPS 297U"))
+    document = seed_previous_exam(db_a, course_a["id"])
+    listing(ai)
+    exam = create(api, document["id"]).json()
+    api.put(
+        f"/api/rated-exams/{exam['id']}/ratings",
+        json={"ratings": [{"questionId": exam["questions"][0]["id"], "percentCorrect": 10}]},
+        headers=auth(),
+    )
+
+    # Professor B sees nothing of A's, in their own course or by asking for A's.
+    assert api.get(f"/api/courses/{course_b['id']}/rated-exams", headers=auth("token-b")).json() == []
+    assert api.get(f"/api/courses/{course_a['id']}/rated-exams", headers=auth("token-b")).json() == []
+    summary_b = api.get(f"/api/courses/{course_b['id']}/rated-exams/summary", headers=auth("token-b")).json()
+    assert summary_b["questions"] == 0
+    assert run(RatedExamService(db_b).calibration_for_course(course_b["id"])) is None
+
+    # B's assessment in their own course is written without A's exams or ratings.
+    assessment_b = run(seed_assessment(db_b, course_id=course_b["id"]))
+    assert run(AssessmentContextService(db_b).list_documents(assessment_b["id"])) == []
+    record_b = run(AssessmentContextService(db_b).get_assessment(assessment_b["id"]))
+    assert run(RatedExamService(db_b).calibration_for_assessment(record_b)) is None

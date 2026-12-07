@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { DocumentCategory } from "@/lib/documents/files";
+import { LEVELS } from "@/lib/rated-exams/scale";
 import type { RatedSummary } from "@/lib/rated-exams/types";
 import { createClient } from "@/lib/supabase/server";
 import type { Tables } from "@/lib/supabase/database.types";
@@ -137,11 +138,12 @@ export async function getRatedSummaries(): Promise<Record<string, RatedSummary>>
   const withEvidence = new Map<string, Set<string>>();
   const summaries: Record<string, RatedSummary> = {};
   for (const question of questions.data) {
-    const courseId = courseOf.get(question.rated_exam_id);
-    if (!courseId || (question.difficulty !== "easy" && question.difficulty !== "medium" && question.difficulty !== "hard")) continue;
+    const courseId: string | undefined = courseOf.get(question.rated_exam_id);
+    const level = LEVELS.find((item) => item === question.difficulty);
+    if (!courseId || !level) continue;
     const summary = (summaries[courseId] ??= { exams: 0, questions: 0, easy: 0, medium: 0, hard: 0 });
     summary.questions += 1;
-    summary[question.difficulty] += 1;
+    summary[level] += 1;
     const seen = withEvidence.get(courseId) ?? new Set<string>();
     seen.add(question.rated_exam_id);
     withEvidence.set(courseId, seen);

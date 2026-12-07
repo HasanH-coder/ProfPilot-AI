@@ -43,16 +43,23 @@ def clip(text: str, limit: int) -> str:
 def rating_values(percent_correct: float | None, difficulty: str | None) -> dict[str, Any]:
     """The columns that record one rating, whatever the professor gave.
 
-    A share of students wins (and decides the level by the shared scale); otherwise a level is kept as
-    the professor's own; neither clears the rating. Raises ValueError for a share outside 0-100 or a
-    level that isn't easy, medium or hard.
+    - A share of students alone: the level follows from it by the shared scale ("measured").
+    - A share and the same level: also "measured".
+    - A share and a different level: the professor's own call wins; the share is kept for reference ("rated").
+    - A level alone: the professor's own rating ("rated").
+    - Neither: the rating is cleared.
+
+    Raises ValueError for a share outside 0-100 or a level that isn't easy, medium or hard.
     """
+    if difficulty is not None and difficulty not in LEVELS:
+        raise ValueError("The level must be easy, medium or hard.")
     if percent_correct is not None:
         percent = round(validate_percent(percent_correct), 2)
-        return {"percent_correct": percent, "difficulty": level_for_percent(percent), "basis": "measured"}
+        computed = level_for_percent(percent)
+        if difficulty is None or difficulty == computed:
+            return {"percent_correct": percent, "difficulty": computed, "basis": "measured"}
+        return {"percent_correct": percent, "difficulty": difficulty, "basis": "rated"}
     if difficulty is not None:
-        if difficulty not in LEVELS:
-            raise ValueError("The level must be easy, medium or hard.")
         return {"percent_correct": None, "difficulty": difficulty, "basis": "rated"}
     return {"percent_correct": None, "difficulty": None, "basis": None}
 
@@ -119,7 +126,11 @@ def build_calibration(rows: Iterable[Mapping[str, Any]], exam_titles: Mapping[st
     counts = {level: len(by_level.get(level, [])) for level in LEVELS}
     average: dict[Level, float | None] = {}
     for level in LEVELS:
-        shares = [float(row["percent_correct"]) for row in by_level.get(level, []) if row.get("percent_correct") is not None]
+        shares = [
+            float(row["percent_correct"])
+            for row in by_level.get(level, [])
+            if row.get("basis") == "measured" and row.get("percent_correct") is not None
+        ]
         average[level] = round(sum(shares) / len(shares), 1) if shares else None
 
     examples: dict[Level, list[Example]] = {}
@@ -161,8 +172,10 @@ def build_calibration(rows: Iterable[Mapping[str, Any]], exam_titles: Mapping[st
 
 
 def _example_line(example: Example) -> str:
-    if example.percent is not None:
+    if example.percent is not None and example.basis == "measured":
         evidence = f"{example.percent:g}% of students answered correctly"
+    elif example.percent is not None:
+        evidence = f"{example.percent:g}% answered correctly, but the professor rates it {example.level}"
     else:
         evidence = "rated by the professor"
     bits = [part for part in (example.question_type, example.topic) if part]
