@@ -15,7 +15,7 @@ edited is changed by code).
 
 | # | Problem found | Change | Evidence it should help |
 |---|---|---|---|
-| 1 | Correct answers cluster on B and C (a known LLM position bias); a test-wise student gains by guessing the middle. | Code shuffles the choices of every multiple-choice question the AI writes (before any key exists), so the correct answer's position is uniform. Numeric choices are put in increasing order instead, and choices that refer to each other ("all of the above", "A and B") keep their order. | Position bias in LLM-written MCQs; item-writing guidelines (Haladyna et al.) on balanced keys and logical/numeric order. |
+| 1 | Correct answers cluster on B and C (a known LLM position bias); a test-wise student gains by guessing the middle. | Code shuffles the choices of every multiple-choice question the AI writes (before any key exists), so the correct answer's position is uniform. Numeric choices are put in increasing order instead, and choices that refer to each other ("all of the above", "A and B") keep their order. So do True/False-style pairs and scales ("Increases a lot … Decreases"); "Cannot be determined" and the like go last. | Position bias in LLM-written MCQs; item-writing guidelines (Haladyna et al.) on balanced keys and logical/numeric order. |
 | 2 | Nothing checks the classic item-writing flaws in code (longest option correct, absolute words only in wrong options, "all/none of the above", convergence of combination choices, unemphasised negative stems, a/an cues, repeated stem words in the key). | A rule-based checker (`app/domain/item_flaws.py`) runs on every keyed MCQ and reports what it finds on the readiness screen, with the question number. The writer's instructions name the same cues to avoid. | Rule-based IWF detection (Moore et al.) matches human judges on most flaws, at no AI cost. |
 | 3 | An answer key is written by one AI call and never compared with anything; the quality check (when run) can change an MCQ key on its own. | Every MCQ key is checked by an independent blind solve (the cheap model, in parallel with the key writer, so no added wait). A disagreement is settled by a second blind solve with the reasoning model. A key two independent solves reject is saved with a visible "Check:" note and counted on the readiness screen, never silently changed. A quality-check fix that changes an MCQ key is applied only if a blind solve agrees with it. | Self-consistency / independent re-solving catches most wrong keys; a solver that sees the claimed key tends to agree with it. |
 | 4 | Prompt caching never works: each call's instructions contain a new random data-marker code, so 6 parallel batches pay full price for the same ~10k-token prefix. | One marker code per job (still random and unguessable). The professor's approved spec, brief, preferences, sections and plan move to the end of the instructions; uploaded-file data stays in the input, framed. A `prompt_cache_key` per job, and the first batch gets a 2-second head start. | OpenAI prompt caching: identical prefixes of 1,024+ tokens are billed at a fraction of the input price. Measured below. |
@@ -32,7 +32,7 @@ hosted database (read only; nothing was written to it).
 
 ### Tests
 
-553 backend tests pass (524 on `main`, plus 29 new in `tests/test_quality_upgrades.py` and
+559 backend tests pass (524 on `main`, plus 35 new in `tests/test_quality_upgrades.py` and
 `tests/test_revisions.py`); ruff is clean. Five existing tests now read the request's instructions as well as
 its input, because the approved context moved there.
 

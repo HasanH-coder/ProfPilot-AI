@@ -398,3 +398,44 @@ def test_a_question_written_twice_in_one_answer_keeps_its_last_copy():
     batch = SimpleNamespace(questions=[SimpleNamespace(number=n, prompt=p) for n, p in written])
     keep_last_copies(batch)
     assert [(q.number, q.prompt) for q in batch.questions] == [(1, "Corrected question?"), (2, "Another question?")]
+
+
+@pytest.mark.parametrize(
+    ("texts", "expected"),
+    [
+        (["False", "True"], ["True", "False"]),
+        (["No", "Yes"], ["Yes", "No"]),
+        (
+            ["Increases a lot", "Increases a little", "Stays the same", "Decreases"],
+            ["Increases a lot", "Increases a little", "Stays the same", "Decreases"],
+        ),
+        (
+            ["It increases", "It stays the same", "It decreases", "Cannot be determined"],
+            ["It increases", "It stays the same", "It decreases", "Cannot be determined"],
+        ),
+    ],
+)
+def test_choices_with_a_natural_reading_order_keep_it(texts, expected):
+    assert [c.text for c in arrange_choices(mcq("How?", texts)).choices] == expected
+
+
+def test_cannot_be_determined_goes_last_and_numbers_still_go_in_order():
+    arranged = arrange_choices(mcq("z?", ["0.5", "Cannot be determined", "1.0", "-0.5"]))
+    assert [c.text for c in arranged.choices] == ["-0.5", "0.5", "1.0", "Cannot be determined"]
+    for seed in range(20):
+        texts = ["Gradient descent", "Not enough information", "Newton's method", "Grid search"]
+        shuffled = arrange_choices(mcq("Which?", texts), random.Random(seed))
+        assert shuffled.choices[-1].text == "Not enough information"
+        assert [c.id for c in shuffled.choices] == ["A", "B", "C", "D"]
+
+
+def test_choices_that_give_reasons_are_still_shuffled():
+    # A direction of change with its reason is a full statement, not a point on a scale.
+    texts = [
+        "It decreases because the model becomes more confident in its most likely class.",
+        "It stays the same because the example's true class has not changed.",
+        "It stays the same because the model's most likely class has not changed.",
+        "It increases because the model assigns less probability to the true class.",
+    ]
+    orders = {tuple(c.text for c in arrange_choices(mcq("How?", texts), random.Random(s)).choices) for s in range(10)}
+    assert len(orders) > 1

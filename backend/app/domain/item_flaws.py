@@ -7,7 +7,9 @@ Two jobs, both without AI:
   chance (in ProfPilot's own exams: A 15%, B 29%, C 35%, D 21%), which a test-wise student can exploit.
   Shuffling the choices makes every position equally likely. Numeric choices go in increasing order instead
   (the usual item-writing advice), and choices that refer to one another ("all of the above", "A and B",
-  "I and II") keep the order the writer gave them.
+  "I and II") keep the order the writer gave them. So do choices with a natural reading order: "True" before
+  "False", and a scale ("Increases a lot", "Increases a little", "Stays the same"). "Cannot be determined"
+  and the like go last.
 
 - `mcq_flaws`: the classic item-writing flaws that let a student find the answer without knowing it, or
   that make a question harder to read than it should be (Haladyna, Downing & Rodriguez's guidelines, and
@@ -40,6 +42,35 @@ _NAMES_A_CHOICE = re.compile(r"\b(choices?|options?)\s*\(?[A-H]\)?(?![A-Za-z])",
 _COMBINATION = re.compile(r"^[\s(]*(i{1,3}|iv|v|vi|[1-6])\)?\s*(only\b|and\b|or\b|&|,)", re.IGNORECASE)
 # A plain number, with an optional currency, sign and short unit: "12.5 kg", "$40", "-3", "25%", "$0.75$".
 _NUMBER = re.compile(r"^[$€£]?\s*([-−+]?\d[\d,]*(?:\.\d+)?)\s*(%|[A-Za-zµ°/²³]{0,6})\s*$")
+# Pairs read in one conventional order: "True" before "False", "Yes" before "No".
+_PAIRS = [("true", "false"), ("yes", "no"), ("correct", "incorrect"), ("agree", "disagree")]
+# A short choice on a scale of change ("Increases a lot", "It stays the same", "Decreases"): three or more of
+# them are a scale, kept in the order the writer gave it.
+_SCALE = re.compile(
+    r"^(?:(?:it|they|the\s+\w+)\s+)?(?:increases?|decreases?|stays?|remains?|is\s+unchanged|unchanged|doubles?"
+    r"|halves|rises?|falls?|grows?|shrinks?|higher|lower|more|less|larger|smaller|no\s+change)\b",
+    re.IGNORECASE,
+)
+_SCALE_WORDS = 6
+# A choice that answers "none of the specific answers fits": read last, as students expect.
+_CATCH_ALL = re.compile(
+    r"^(?:it\s+)?(?:cannot|can't|can\s+not)\s+be\s+(?:determined|calculated|known|found)"
+    r"|^(?:there\s+is\s+)?(?:not\s+enough|insufficient)\s+(?:information|data)"
+    r"|^it\s+depends\b",
+    re.IGNORECASE,
+)
+
+
+def _natural_order(texts: list[str]) -> list[int] | None:
+    """An order the choices must be read in, when they have one: a true/false-style pair, or a scale."""
+    lowered = [text.strip().rstrip(".").lower() for text in texts]
+    for first, second in _PAIRS:
+        if sorted(lowered) == sorted([first, second]):
+            return [lowered.index(first), lowered.index(second)]
+    scale = [bool(_SCALE.match(text.strip())) and len(text.split()) <= _SCALE_WORDS for text in texts]
+    if sum(scale) >= 3 and sum(scale) >= len(texts) - 1:
+        return list(range(len(texts)))
+    return None
 
 
 def _number(text: str) -> tuple[float, str] | None:
@@ -74,12 +105,19 @@ def arrange_choices(content: QuestionContent, rng: random.Random | None = None) 
     texts = [choice.text for choice in choices]
     if _keeps_order(content.prompt, texts):
         return content
-    numbers = [_number(text) for text in texts]
-    if all(numbers) and len({unit for _, unit in numbers if unit}) <= 1:  # type: ignore[misc]
-        order = sorted(range(len(texts)), key=lambda index: numbers[index][0])  # type: ignore[index]
+    natural = _natural_order(texts)
+    if natural is not None:
+        order = natural
     else:
-        order = list(range(len(texts)))
-        (rng or _rng(content)).shuffle(order)
+        # "Cannot be determined" and the like go last; the others are put in order or shuffled.
+        last = [index for index, text in enumerate(texts) if _CATCH_ALL.match(text.strip())]
+        rest = [index for index in range(len(texts)) if index not in last]
+        numbers = {index: _number(texts[index]) for index in rest}
+        if len(rest) >= 2 and all(numbers.values()) and len({n[1] for n in numbers.values() if n and n[1]}) <= 1:
+            rest.sort(key=lambda index: numbers[index][0])  # type: ignore[index]
+        else:
+            (rng or _rng(content)).shuffle(rest)
+        order = rest + last
     ids = [choice.id for choice in choices]
     arranged = content.model_copy(deep=True)
     arranged.choices = [ChoiceOut(id=ids[position], text=texts[index]) for position, index in enumerate(order)]
