@@ -23,6 +23,7 @@ from app.core.config import settings
 from app.core.errors import ConflictError
 from app.core.timing import timed
 from app.db.supabase import Database
+from app.domain.calibration import render_calibration
 from app.domain.distribution import bloom_conflicts
 from app.schemas.ai import BloomSpec, DifficultySpec, ExamSpec, FormatSpec, InterpretationOutput
 from app.schemas.common import parse_id
@@ -40,6 +41,7 @@ from app.services.document_ingestion import DocumentIngestionService
 from app.services.document_retrieval import DocumentRetrievalService, assign_refs, render_excerpts
 from app.services.jobs import RunContext
 from app.services.lecture_knowledge import mapped_ids, render_inventory
+from app.services.rated_exams import RatedExamService
 from app.services.slides import SlideIndex, ensure_page_words, render_all_slides
 from app.services.source_preparation import settled
 from app.services.style_analysis import StyleAnalysisService, previous_exams
@@ -118,6 +120,7 @@ class PromptInterpreterService:
             await run.stage("analyzing_previous_exams")
         style = await StyleAnalysisService(self.db, self.ai, self.usage).ensure_profile(assessment_id, documents)
         preferences = await self.context.get_preferences()
+        calibration = await RatedExamService(self.db).calibration_for_assessment(record)
 
         if run:
             await run.stage("interpreting")
@@ -135,6 +138,7 @@ class PromptInterpreterService:
             # Every word of every slide: the authority on what each lecture contains (see slides.py).
             render_all_slides(SlideIndex.build(documents, pages), framer),
             render_style_profile(style, framer),
+            render_calibration(calibration, framer),
             render_excerpts(excerpts, framer),
             (
                 "IMAGE ATTACHMENTS available for questions: "

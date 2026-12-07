@@ -481,6 +481,22 @@ def style_instructions(framer: DataFramer) -> str:
     )
 
 
+def rated_exam_instructions(framer: DataFramer) -> str:
+    return preamble(
+        framer,
+        "TASK. Read one previous exam and list its questions so the professor can say how hard each one was for "
+        "their students. Do not judge or change anything; only list.",
+        "QUESTIONS. One entry per question students answer, in the order printed (each lettered part of a question "
+        "is its own entry; a case or scenario that several questions share is not an entry of its own). label: its "
+        "number as printed ('3', '2b'). prompt: the question as printed, with its answer choices if it has them, "
+        "without the shared case it builds on. type: mcq, short_answer, long_answer or problem. marks: as printed, "
+        "or null. topic: a short name of what it asks about. title: the exam's own title (for example 'Midterm, "
+        "Spring 2025'), or null if none is printed. Skip cover pages, instructions to students, formula sheets and "
+        "answer keys. If the file has no questions, return an empty list.",
+        PREVIOUS_EXAMS,
+    )
+
+
 # -----------------------------------------------------------------------------
 # Prompt Interpreter
 # -----------------------------------------------------------------------------

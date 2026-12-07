@@ -44,6 +44,7 @@ from app.services.jobs import RUN_COLUMNS, RunContext, is_stale, job_runner, pub
 from app.services.pdf_export import ExportHeader, PdfExportService
 from app.services.personalization import PreferenceService
 from app.services.question_revision import QuestionEdit, QuestionRevisionService
+from app.services.rated_exams import RatedExamService
 from app.services.readiness import answer_key_status, readiness
 
 router = APIRouter(prefix="/api", tags=["exams"])
@@ -162,6 +163,9 @@ async def finalize_exam(exam_id: str, db: Database = Depends(get_db)) -> Finaliz
         len(full.versions),
         [section["title"] for section in sorted(full.sections, key=lambda s: s["position"])],
     )
+    # The exam as the professor settled it (edits included) replaces ProfPilot's first expectations in the
+    # course's rated exams, unless the professor has already rated some of its questions.
+    await RatedExamService(db).sync_generated_quietly(full.exam["exam_project_id"])
     return FinalizeOut(finalized_at=finalized_at)
 
 

@@ -18,22 +18,33 @@ export type RecordCourseSourceInput = {
   storagePath: string;
   originalName: string;
   sha256: string;
+  /** Course material (the default) or a previous exam. */
+  category?: SourceCategory;
 };
 
-export async function findCourseSource(courseId: string, sha256: string): Promise<{ source?: CourseSource }> {
+/** The kinds of file saved in a course's Sources: its material, and its previous exams (rated question by question). */
+export type SourceCategory = "course_material" | "previous_exam";
+const sourceCategory = (category: unknown): SourceCategory => (category === "previous_exam" ? "previous_exam" : "course_material");
+
+export async function findCourseSource(
+  courseId: string,
+  sha256: string,
+  category: SourceCategory = "course_material",
+): Promise<{ source?: CourseSource }> {
   await getCurrentProfessor();
   if (!SHA256.test(sha256)) return {};
+  const kind = sourceCategory(category);
   const supabase = await createClient();
   const { data } = await supabase
     .from("documents")
     .select(SOURCE_COLUMNS)
     .eq("course_id", courseId)
     .is("exam_project_id", null)
-    .eq("category", "course_material")
+    .eq("category", kind)
     .eq("content_sha256", sha256)
     .eq("deletion_pending", false)
     .maybeSingle();
-  return data ? { source: toCourseSource(data) } : {};
+  return data ? { source: toCourseSource(data, kind) } : {};
 }
 
 export async function recordCourseSource(
@@ -43,6 +54,7 @@ export async function recordCourseSource(
   const supabase = await createClient();
   const storage = supabase.storage.from(ASSESSMENT_FILES_BUCKET);
   const { courseId, storagePath, originalName, sha256 } = input ?? {};
+  const kind = sourceCategory(input?.category);
   const folder = `${professor.id}/${courseId}/sources/`;
   if (
     typeof courseId !== "string" ||
@@ -77,7 +89,7 @@ export async function recordCourseSource(
     .insert({
       course_id: courseId,
       exam_project_id: null,
-      category: "course_material",
+      category: kind,
       original_name: originalName.slice(0, 255),
       storage_path: storagePath,
       mime_type: stored.contentType ?? null,
@@ -88,14 +100,14 @@ export async function recordCourseSource(
     .single();
 
   if (error || !data) {
-    const raced = await findCourseSource(courseId, sha256);
+    const raced = await findCourseSource(courseId, sha256, kind);
     await storage.remove([storagePath]);
     if (raced.source) return { source: raced.source, duplicate: true };
     console.error("Could not record course source:", error);
     return { error: "The source couldn't be saved. Please try again." };
   }
   refresh();
-  return { source: toCourseSource(data) };
+  return { source: toCourseSource(data, kind) };
 }
 
 export async function removeCourseSource(documentId: string): Promise<{ error?: string }> {
@@ -108,7 +120,7 @@ export async function removeCourseSource(documentId: string): Promise<{ error?: 
     .update({ deletion_pending: true })
     .eq("id", documentId)
     .is("exam_project_id", null)
-    .eq("category", "course_material")
+    .in("category", ["course_material", "previous_exam"])
     .select("id, storage_path")
     .maybeSingle();
   if (reserveError) {
@@ -149,7 +161,7 @@ export async function tidyCourseSources(): Promise<{ removed: string[] }> {
       .from("documents")
       .select("id, storage_path")
       .is("exam_project_id", null)
-      .eq("category", "course_material")
+      .in("category", ["course_material", "previous_exam"])
       .eq("deletion_pending", true);
     if (reservedError) throw reservedError;
     for (const document of reserved) {
@@ -185,7 +197,7 @@ export async function getCourseSourceUrl(documentId: string): Promise<{ url?: st
     .select("storage_path")
     .eq("id", documentId)
     .is("exam_project_id", null)
-    .eq("category", "course_material")
+    .in("category", ["course_material", "previous_exam"])
     .maybeSingle();
   if (!document) return { error: "This source no longer exists." };
   const { data, error } = await supabase.storage
@@ -235,6 +247,24 @@ export async function setAssessmentSourceDocuments(
   if (error) {
     console.error("Could not save the assessment's sources:", error);
     return { error: "The selected sources couldn't be saved. Please try again." };
+  }
+  refresh();
+  return {};
+}
+
+/**
+ * Whether the assessment is written from the course's rated exams (the "use my rated exams" box on the
+ * generation page). Unticked, they are disregarded and the assessment's own uploaded previous exams are used.
+ */
+export async function setAssessmentUseRatedExams(assessmentId: string, useRatedExams: boolean): Promise<{ error?: string }> {
+  await getCurrentProfessor();
+  if (!UUID.test(assessmentId) || typeof useRatedExams !== "boolean") return { error: "This setting couldn't be saved. Please try again." };
+  const supabase = await createClient();
+  // Row Level Security limits this to the professor's own assessment.
+  const { error } = await supabase.from("exam_projects").update({ use_rated_exams: useRatedExams }).eq("id", assessmentId);
+  if (error) {
+    console.error("Could not save the assessment's difficulty setting:", error);
+    return { error: "This setting couldn't be saved. Please try again." };
   }
   refresh();
   return {};

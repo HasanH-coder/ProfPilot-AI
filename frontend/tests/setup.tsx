@@ -62,6 +62,7 @@ vi.mock("@/lib/sources/actions", () => ({
   tidyCourseSources: vi.fn(async () => ({ removed: [] })),
   getCourseSourceUrl: vi.fn(),
   setAssessmentSourceDocuments: vi.fn(async () => ({})),
+  setAssessmentUseRatedExams: vi.fn(async () => ({})),
 }));
 vi.mock("@/lib/courses/actions", () => ({ createCourse: vi.fn(), updateCourse: vi.fn(), deleteCourse: vi.fn() }));
 vi.mock("@/lib/auth/actions", () => ({ login: vi.fn(), signup: vi.fn(), logout: vi.fn() }));

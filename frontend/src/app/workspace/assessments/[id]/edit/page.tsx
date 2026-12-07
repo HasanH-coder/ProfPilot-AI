@@ -6,7 +6,12 @@ import { PageHeader } from "@/components/layout/page-header";
 import { getAssessment } from "@/lib/assessments/queries";
 import { getCurrentProfessor } from "@/lib/auth/current-professor";
 import { getCourses } from "@/lib/courses/queries";
-import { getAssessmentSourceDocumentIds, getSources } from "@/lib/sources/queries";
+import {
+  getAssessmentSourceDocumentIds,
+  getAssessmentUseRatedExams,
+  getRatedSummaries,
+  getSources,
+} from "@/lib/sources/queries";
 
 export async function generateMetadata({
   params,
@@ -23,12 +28,14 @@ export default async function EditAssessmentPage({
 }: PageProps<"/workspace/assessments/[id]/edit">) {
   const { id } = await params;
   // Row Level Security hides other professors' assessments, so they are "not found" too.
-  const [professor, assessment, courses, sources, sourceIds] = await Promise.all([
+  const [professor, assessment, courses, sources, sourceIds, useRatedExams, ratedSummaries] = await Promise.all([
     getCurrentProfessor(),
     getAssessment(id),
     getCourses(),
     getSources(),
     getAssessmentSourceDocumentIds(id),
+    getAssessmentUseRatedExams(id),
+    getRatedSummaries(),
   ]);
   if (!assessment) notFound();
   // Only drafts can be changed.
@@ -45,12 +52,14 @@ export default async function EditAssessmentPage({
       <AssessmentForm
         courses={courses}
         sources={sources}
+        ratedSummaries={ratedSummaries}
         saved={{
           examProjectId: id,
           folder: `${professor.id}/${id}`,
           draft: assessment.draft,
           files: assessment.files,
           sourceIds,
+          useRatedExams,
           bloomRecommendation: assessment.bloomRecommendation,
         }}
       />

@@ -1,0 +1,40 @@
+import type { Level } from "@/lib/rated-exams/scale";
+
+/**
+ * Where a question's level came from. Only the first two describe how real students performed:
+ * measured (the professor entered the share who got it right), rated (the professor chose the level),
+ * predicted (ProfPilot's own expectation for an exam it wrote; nobody has checked it).
+ */
+export type Basis = "measured" | "rated" | "predicted";
+
+export type RatedQuestion = {
+  id: string;
+  position: number;
+  label: string;
+  prompt: string;
+  questionType: string | null;
+  marks: number | null;
+  topic: string | null;
+  percentCorrect: number | null;
+  difficulty: Level | null;
+  basis: Basis | null;
+};
+
+export type RatedExam = {
+  id: string;
+  courseId: string;
+  origin: "uploaded" | "generated";
+  documentId: string | null;
+  assessmentId: string | null;
+  title: string;
+  questions: RatedQuestion[];
+  ratedCount: number;
+  predictedCount: number;
+  unratedCount: number;
+};
+
+/** One question's rating: a share of students, or a level; both null clears it. */
+export type QuestionRating = { questionId: string; percentCorrect: number | null; difficulty: Level | null };
+
+/** What a course's rated exams add up to, for the generation page. */
+export type RatedSummary = { exams: number; questions: number; easy: number; medium: number; hard: number };

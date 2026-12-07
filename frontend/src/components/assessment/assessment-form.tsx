@@ -62,6 +62,7 @@ import {
   type VersionValue,
 } from "@/components/assessment/version-selector";
 import { CourseSourceSelector } from "@/components/sources/course-source-selector";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -82,7 +83,8 @@ import {
 import type { Course } from "@/lib/courses/queries";
 import { tidyAssessmentFiles } from "@/lib/documents/actions";
 import type { DocumentCategory, DocumentFile } from "@/lib/documents/files";
-import { setAssessmentSourceDocuments } from "@/lib/sources/actions";
+import type { RatedSummary } from "@/lib/rated-exams/types";
+import { setAssessmentSourceDocuments, setAssessmentUseRatedExams } from "@/lib/sources/actions";
 import type { CourseSource } from "@/lib/sources/types";
 import { cn } from "@/lib/utils";
 
@@ -90,6 +92,8 @@ import { cn } from "@/lib/utils";
 type FormValues = {
   /** Course sources chosen for this assessment; saved apart from the draft. */
   sourceIds: string[];
+  /** Write from the course's rated exams (saved in Sources) instead of previous exams uploaded here. */
+  useRatedExams: boolean;
   courseId: string | null;
   examName: string;
   duration: DurationValue;
@@ -103,6 +107,7 @@ type FormValues = {
 
 const EMPTY_FORM: FormValues = {
   sourceIds: [],
+  useRatedExams: true,
   courseId: null,
   examName: "",
   duration: { choice: "none", customMinutes: "" },
@@ -134,9 +139,10 @@ function toDraft(values: FormValues): AssessmentDraft {
 }
 
 /** The reverse of toDraft, to reopen a saved draft. */
-function toFormValues(draft: AssessmentDraft, sourceIds: string[] = []): FormValues {
+function toFormValues(draft: AssessmentDraft, sourceIds: string[] = [], useRatedExams = true): FormValues {
   return {
     sourceIds,
+    useRatedExams,
     courseId: draft.courseId,
     examName: draft.examName,
     duration: durationValue(draft.durationMinutes),
@@ -256,12 +262,14 @@ export type SavedAssessment = DraftLocation & {
   files: DocumentFile[];
   /** The course sources the draft uses. */
   sourceIds?: string[];
+  /** Whether it is written from the course's rated exams (on unless the professor unticked it). */
+  useRatedExams?: boolean;
   /** ProfPilot's Bloom's split from the latest plan, shown while the focus is Automatic. */
   bloomRecommendation?: BloomDistribution | null;
 };
 
 /** What is saved, to tell whether anything changed since. */
-const snapshotOf = (values: FormValues) => JSON.stringify({ ...toDraft(values), sourceIds: values.sourceIds });
+const snapshotOf = (values: FormValues) => JSON.stringify({ ...toDraft(values), sourceIds: values.sourceIds, useRatedExams: values.useRatedExams });
 
 // A new, untouched form has nothing to save.
 const EMPTY_SNAPSHOT = snapshotOf(EMPTY_FORM);
@@ -287,11 +295,13 @@ type AssessmentFormProps = {
   courses: Course[];
   /** The professor's course sources, from every course. */
   sources?: CourseSource[];
+  /** Per course: how many questions carry the professor's own difficulty evidence (see Sources). */
+  ratedSummaries?: Record<string, RatedSummary>;
   /** The draft to edit. Left out when creating a new assessment. */
   saved?: SavedAssessment;
 };
 
-export function AssessmentForm({ courses, sources = [], saved }: AssessmentFormProps) {
+export function AssessmentForm({ courses, sources = [], ratedSummaries = {}, saved }: AssessmentFormProps) {
   const router = useRouter();
   const hydrated = useHydrated();
   const formRef = useRef<HTMLFormElement>(null);
@@ -300,11 +310,11 @@ export function AssessmentForm({ courses, sources = [], saved }: AssessmentFormP
   // Set when the professor opens or closes Set up with AI, to move focus after.
   const focusAfterToggle = useRef(false);
   const [values, setValues] = useState(() =>
-    saved ? toFormValues(saved.draft, saved.sourceIds) : EMPTY_FORM,
+    saved ? toFormValues(saved.draft, saved.sourceIds, saved.useRatedExams) : EMPTY_FORM,
   );
   // The draft as it was last saved (or opened), to tell whether anything changed since.
   const [savedSnapshot, setSavedSnapshot] = useState(() =>
-    saved ? snapshotOf(toFormValues(saved.draft, saved.sourceIds)) : null,
+    saved ? snapshotOf(toFormValues(saved.draft, saved.sourceIds, saved.useRatedExams)) : null,
   );
   // Field errors appear after the first attempt to save, then update while editing.
   const [showErrors, setShowErrors] = useState(false);
@@ -377,6 +387,9 @@ export function AssessmentForm({ courses, sources = [], saved }: AssessmentFormP
   const settings = describeSettings(draft);
   const fileCount = (category: DocumentCategory) => uploadedCount(uploads.items, category);
   const attachments = fileCount("additional_attachment");
+  // The course's rated exams (Sources): when there are some, they can stand in for uploaded previous exams.
+  const rated = values.courseId ? ratedSummaries[values.courseId] : undefined;
+  const usingRated = Boolean(rated && rated.questions > 0 && values.useRatedExams);
   const materialFiles = fileCount("course_material");
   const materialSummary =
     [
@@ -459,6 +472,8 @@ export function AssessmentForm({ courses, sources = [], saved }: AssessmentFormP
       // After the draft, so the selection is checked against its saved course.
       const sourcesResult = await setAssessmentSourceDocuments(location.examProjectId, target.sourceIds);
       if (sourcesResult.error) return sourcesResult;
+      const ratedResult = await setAssessmentUseRatedExams(location.examProjectId, target.useRatedExams);
+      if (ratedResult.error) return ratedResult;
       return { examProjectId: location.examProjectId };
     } catch (error) {
       // For example, the session ended: Next.js then opens the login page.
@@ -716,7 +731,36 @@ export function AssessmentForm({ courses, sources = [], saved }: AssessmentFormP
         />
         <DocumentUploadSection
           title="Previous assessments"
-          section={section("previousExams", filesSummary(fileCount("previous_exam"), "No previous assessments"))}
+          section={section(
+            "previousExams",
+            usingRated && rated
+              ? `Using ${rated.exams} rated ${rated.exams === 1 ? "exam" : "exams"} from Sources`
+              : filesSummary(fileCount("previous_exam"), "No previous assessments"),
+          )}
+          uploadsHidden={usingRated}
+          header={
+            rated &&
+            rated.questions > 0 && (
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border bg-accent/40 p-3">
+                <Checkbox
+                  checked={values.useRatedExams}
+                  onCheckedChange={(checked) => update({ useRatedExams: checked === true })}
+                  aria-label="Use my rated exams from Sources as the basis for easy, medium and hard"
+                  className="mt-0.5"
+                />
+                <span className="text-sm">
+                  <span className="block font-medium">Use my rated exams as the basis for easy, medium and hard</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {rated.questions} rated {rated.questions === 1 ? "question" : "questions"} from {rated.exams}{" "}
+                    {rated.exams === 1 ? "exam" : "exams"} in Sources ({rated.easy} easy, {rated.medium} medium, {rated.hard} hard).{" "}
+                    {values.useRatedExams
+                      ? "Untick to upload previous exams for this assessment only."
+                      : "Ticked, they replace the files uploaded below."}
+                  </span>
+                </span>
+              </label>
+            )
+          }
           description="Optional. Upload previous exams, quizzes, or answer keys so ProfPilot can learn your assessment style and difficulty. They guide the style; they aren't copied."
           category="previous_exam"
           uploads={uploads}

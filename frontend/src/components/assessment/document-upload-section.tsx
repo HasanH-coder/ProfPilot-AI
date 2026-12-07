@@ -20,6 +20,10 @@ type DocumentUploadSectionProps = {
   onRetryAnalysis?: (documentId: string) => void;
   /** Shown under the files, e.g. a note about analysed previous exams. */
   footer?: ReactNode;
+  /** Shown above the upload area, e.g. a choice to use saved files instead. */
+  header?: ReactNode;
+  /** Hides the upload area and the files listed (they are kept, just not used while this is set). */
+  uploadsHidden?: boolean;
   section: SectionState;
 };
 
@@ -32,6 +36,8 @@ export function DocumentUploadSection({
   analysis,
   onRetryAnalysis,
   footer,
+  header,
+  uploadsHidden = false,
   section,
 }: DocumentUploadSectionProps) {
   const titleId = useId();
@@ -47,12 +53,15 @@ export function DocumentUploadSection({
       descriptionId={descriptionId}
     >
       <div className="flex flex-col gap-3">
-        <FileDropzone
-          labelledBy={titleId}
-          describedBy={descriptionId}
-          onFiles={(files) => uploads.addFiles(category, files)}
-        />
-        {items.length > 0 && (
+        {header}
+        {!uploadsHidden && (
+          <FileDropzone
+            labelledBy={titleId}
+            describedBy={descriptionId}
+            onFiles={(files) => uploads.addFiles(category, files)}
+          />
+        )}
+        {!uploadsHidden && items.length > 0 && (
           <UploadList
             items={items}
             onRetry={uploads.retry}
