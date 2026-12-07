@@ -13,11 +13,13 @@ import pytest
 from app.ai.openai_service import OpenAIService, Usage, gather_limited
 from app.ai.pricing import estimate_cost
 from app.domain.item_flaws import arrange_choices, mcq_flaws, position_counts
-from app.schemas.ai import AnswerKeyBatch, ChoiceOut, QuestionContent, QuestionKey
+from app.schemas.ai import AnswerKeyBatch, ChoiceOut, QuestionContent, QuestionKey, VariantBatch, VersionVariant
 from app.services.answer_keys import internal_text_problems
+from app.services.exam_generation import keep_last_copies, variant_problems
 from app.services.key_check import KEY_DISPUTE
 from tests.fakes import blind_solver
 from tests.helpers import auth, wait_for_run
+from tests.model import make_content
 from tests.test_revisions import ready_exam, version_a
 
 
@@ -364,3 +366,35 @@ def test_random_arrangement_uses_the_rng_it_is_given():
     one = arrange_choices(content, random.Random(1))
     two = arrange_choices(content, random.Random(1))
     assert [c.text for c in one.choices] == [c.text for c in two.choices]
+
+
+def _variant_of(prompt: str) -> VariantBatch:
+    content = make_content(1, "short_answer", "medium", 6).model_copy(update={"prompt": prompt})
+    return VariantBatch(variants=[VersionVariant(source_number=1, question=content, variation="new values")])
+
+
+def test_a_variant_with_new_values_in_the_same_short_stem_is_not_called_a_copy():
+    # Seen live: a real variant of a short stem scored 0.98 alike, and every Version B job failed.
+    stem = (
+        "For an example with true label y={label}, a logistic model's predicted probability of class 1 changes "
+        "from {a} to {b}. How does the cross-entropy loss for this example change, and why?"
+    )
+    source = {
+        "type": "short_answer",
+        "difficulty": "medium",
+        "points": 6,
+        "cognitive_level": "apply",
+        "prompt": stem.format(label=0, a="0.60", b="0.90"),
+    }
+    copy = variant_problems(_variant_of(stem.format(label=0, a="0.60", b="0.90") + " "), {1: source})
+    new_values = variant_problems(_variant_of(stem.format(label=1, a="0.40", b="0.10")), {1: source})
+    assert any("identical to the original" in p for p in copy)
+    assert not any("identical to the original" in p for p in new_values)
+
+
+def test_a_question_written_twice_in_one_answer_keeps_its_last_copy():
+    # Seen live: "You wrote 1, 1" (a draft, then the writer's own correction) cost every batch a second call.
+    written = [(1, "First draft?"), (2, "Another question?"), (1, "Corrected question?")]
+    batch = SimpleNamespace(questions=[SimpleNamespace(number=n, prompt=p) for n, p in written])
+    keep_last_copies(batch)
+    assert [(q.number, q.prompt) for q in batch.questions] == [(1, "Corrected question?"), (2, "Another question?")]

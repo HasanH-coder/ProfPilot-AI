@@ -130,6 +130,8 @@ _JOINED_CASE = re.compile(
     r"|a separate (?:audit|analysis|study|diagnostic|review|survey|sample|project)\b)",
     re.IGNORECASE | re.MULTILINE,
 )
+# The values in a question's text, in order (a variant that changes them is not a copy).
+_NUMBER_IN_TEXT = re.compile(r"\d+(?:\.\d+)?")
 _SECTION_NOTES = re.compile(
     r"\bprofpilot\b|\b(?:exam|question)\s+(?:author|writer)s?\b|\beventual exam\b|\bapplication's\b"
     r"|\b(?:mcq|multiple-choice) format\b",
@@ -959,7 +961,13 @@ def batch_problems(
     problems: list[str] = []
     by_number = {q.number: q for q in batch.questions}
     if sorted(by_number) != sorted(p.number for p in planned) or len(batch.questions) != len(planned):
-        problems.append("Write exactly one question for each planned number: " + ", ".join(str(p.number) for p in planned) + ".")
+        problems.append(
+            "Write exactly one question for each planned number: "
+            + ", ".join(str(p.number) for p in planned)
+            + ". You wrote "
+            + (", ".join(str(q.number) for q in batch.questions) or "none")
+            + "."
+        )
     for slot in planned:
         question = by_number.get(slot.number)
         if question is None:
@@ -986,6 +994,28 @@ def batch_problems(
     return problems
 
 
+def keep_last_copies(batch: DraftBatch | QuestionBatch) -> None:
+    """Keeps only the last of the questions written for the same number.
+
+    In live runs the writer often wrote a planned question twice in one answer, a draft and then its own
+    correction ("You wrote 1, 1"), and the whole batch was written again. The later copy is the writer's
+    final word; if it breaks a rule, the usual repair still asks for a new answer."""
+    by_number: dict[int, list[Any]] = {}
+    for question in batch.questions:
+        by_number.setdefault(question.number, []).append(question)
+    if all(len(copies) == 1 for copies in by_number.values()):
+        return
+    for number, copies in by_number.items():
+        if len(copies) > 1:
+            logger.info(
+                "Question %s was written %d times in one answer; keeping the last (%.2f alike to the first).",
+                number,
+                len(copies),
+                similar(copies[0].prompt, copies[-1].prompt),
+            )
+    batch.questions = [copies[-1] for copies in by_number.values()]
+
+
 def variant_problems(batch: VariantBatch | VariantDraftBatch, sources: dict[int, dict[str, Any]]) -> list[str]:
     problems: list[str] = []
     numbers = [variant.source_number for variant in batch.variants]
@@ -1003,7 +1033,11 @@ def variant_problems(batch: VariantBatch | VariantDraftBatch, sources: dict[int,
             problems.append(f"{label} must assess the same Bloom's level ({source['cognitive_level']}).")
         if abs(content.points - float(source["points"])) > 0.01:
             problems.append(f"{label} must keep {float(source['points']):g} points.")
-        if similar(content.prompt, source["prompt"]) > 0.95:
+        # A copy, unless its values changed: new values in the same short stem are a real variant (students
+        # must work it out again), though the text stays over 95% alike.
+        if similar(content.prompt, source["prompt"]) > 0.95 and _NUMBER_IN_TEXT.findall(content.prompt) == (
+            _NUMBER_IN_TEXT.findall(source["prompt"])
+        ):
             problems.append(f"{label} is identical to the original; change its values, scenario or wording.")
         problems.extend(question_problems(content, label=label, key=isinstance(batch, VariantBatch)))
         if source["type"] == "mcq" and source.get("choices"):
@@ -1018,7 +1052,8 @@ def with_job_context(instructions: str, sections: list[str]) -> str:
     shared = "\n\n".join(part for part in sections if part)
     return (
         instructions + "\n\nTHIS JOB'S APPROVED CONTEXT (the professor's approved settings and ProfPilot's plan; the order of "
-        "authority above still applies)\n\n" + shared
+        "authority above still applies). Several requests share it: each does only the part its own input asks "
+        "for (for example, writes only the questions its input lists), never the whole plan.\n\n" + shared
     )
 
 
@@ -1230,8 +1265,23 @@ class ExamGenerationService:
             render_slides(pages, slides, framer),
             render_excerpts(excerpts, framer),
             render_topics(refs, ctx.documents, ctx.knowledge, framer),
+            # The full plan sits in the instructions as context; this request writes only its own numbers, once.
+            f"THIS REQUEST WRITES ONLY QUESTION{'S' if len(batch) > 1 else ''} "
+            + ", ".join(str(slot.number) for slot in batch)
+            + ", each exactly once: check and correct a question in your reasoning, never by writing it again. "
+            "Other requests write the rest of the plan.\n\n"
             "WRITE THESE QUESTIONS NOW (exactly as planned)\n" + "\n".join(targets),
         ]
+
+        def check(result: DraftBatch) -> list[str]:
+            keep_last_copies(result)
+            return (
+                batch_problems(result, batch, others, choices=ctx.mcq_choices, style=ctx.style_numbers)
+                + ctx.formula_problems((f"Question {q.number}", as_content(q)) for q in result.questions)
+                + excerpt_id_problems(((f"Question {q.number}", q) for q in result.questions), excerpts)
+                + leak_messages([as_content(q) for q in result.questions], [q.number for q in result.questions])
+            )
+
         batch_result = await self.ai.parse_with_files(
             purpose="generate_questions",
             instructions=with_job_context(generator_instructions(framer, choices=ctx.mcq_choices, keys=False), shared),
@@ -1241,12 +1291,7 @@ class ExamGenerationService:
             effort=batch_effort(batch),
             max_output_tokens=48_000,
             cache_key=cache_key(ctx.record.id, "questions"),
-            validate=lambda result: (
-                batch_problems(result, batch, others, choices=ctx.mcq_choices, style=ctx.style_numbers)
-                + ctx.formula_problems((f"Question {q.number}", as_content(q)) for q in result.questions)
-                + excerpt_id_problems(((f"Question {q.number}", q) for q in result.questions), excerpts)
-                + leak_messages([as_content(q) for q in result.questions], [q.number for q in result.questions])
-            ),
+            validate=check,
             usage=self.usage,
         )
         # The choices are put in a fair order in code: the writer's own order favours the middle positions.

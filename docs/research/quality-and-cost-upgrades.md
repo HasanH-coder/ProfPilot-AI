@@ -22,6 +22,8 @@ edited is changed by code).
 | 5 | Cost can't be measured: only total tokens are kept. | Each call logs its model, cached input tokens and reasoning tokens, and each job's timing line adds them up with an estimated cost. | Needed to prove #4 and to set budgets. |
 | 6 | If one parallel batch fails after its retry, every other batch is cancelled, including work already paid for. | The other batches finish and are saved; the job then reports the failure, and generating again writes only the missing questions. | |
 | 7 | Keys sometimes contain ProfPilot's internal language ("the revised item", Bloom's levels). | The key writer is told not to, and a key that does is sent back for repair before it is saved. | |
+| 8 | Found in the live run, also on `main`: every question batch failed its first attempt, because the writer wrote its question twice (a draft, then its own correction), so every batch was written twice. | The writer is told to write each of its questions once and correct it in its reasoning; if it still writes one twice, the last copy is kept instead of writing the batch again. The rule message now says which numbers came back. | Live run below: 12 calls became 6. |
+| 9 | Found in the live run, also on `main`: the Version B job failed every time on this exam. A real variant of a short question (new label and new values) was rejected as "identical to the original", because over 95% of its text stayed the same. | A variant counts as a copy only if its text is over 95% alike **and** its values are unchanged. | Live run below: 3 of 3 failures before, 2 of 2 first-attempt passes after. |
 
 ## Results
 
@@ -30,7 +32,7 @@ hosted database (read only; nothing was written to it).
 
 ### Tests
 
-551 backend tests pass (524 on `main`, plus 27 new in `tests/test_quality_upgrades.py` and
+553 backend tests pass (524 on `main`, plus 29 new in `tests/test_quality_upgrades.py` and
 `tests/test_revisions.py`); ruff is clean. Five existing tests now read the request's instructions as well as
 its input, because the approved context moved there.
 
@@ -104,6 +106,33 @@ These are covered by unit tests. A failed batch no longer cancels the others, an
 the missing questions. Keys that say "the revised item", "Bloom's" or "as planned" are sent back once for a
 repair.
 
+### End to end: one real exam, `main` and this branch side by side
+
+On a test assessment made for this run (a 25-minute logistic-regression quiz from the professor's own
+`Logistic_regression.pdf`: 4 MCQs and 2 short answers, 2 versions), the same reviewed plan was generated on
+`main` and on this branch, with the real models. The `main` run used the main checkout on a spare port; the
+professor's own servers were not touched.
+
+| | `main` | This branch |
+|---|---|---|
+| Question-writing calls | 12 (every batch failed its first attempt: #8) | **6** (every batch passed first time) |
+| Tokens for writing the questions | 388k in / 9.6k out | **194k in (49k cached) / 5.0k out** |
+| Time to write the questions | 64.8 s | **57.0 s** |
+| Estimated cost of writing the questions | not logged on `main` (about twice the branch's tokens) | **$0.41** |
+| Version B | **failed** ("didn't pass ProfPilot's quality checks"; the same in 3 of 3 runs: #9) | **written first time, $0.06** |
+| Answer keys (12) | — (no Version B to key) | written in 70 s, $0.41, all 8 MCQ keys confirmed by the blind check |
+| Readiness | — | no flaw warnings, no disputed keys, versions matched (Bloom's, difficulty, points, time) |
+
+The 8 MCQ keys were also checked by hand: all correct. Correct answers fell on B, D, A, D (Version A) and
+C, A, D, C (Version B). Version B changed the values and scenarios, not just the wording (for example
+`z = -0.5 + 0.5x` at `x = 2` became `z = 1 - 0.5x` at `x = 3`; a threshold of 0.40 became 0.65).
+
+The first two branch runs, before #8 and #9, cost $0.52 and $0.49 for the questions. So most of the gain in
+this table comes from #8; prompt caching (#4) adds 9.9k cached tokens per later batch, as measured above.
+
+Where the money now goes: writing the keys ($0.41) costs as much as writing the questions. Each of the three
+key batches sent about 46k input tokens, of which only 3k were cached.
+
 ## Not done (next steps)
 
 - Store per-call cost in `ai_runs` (needs a migration on the hosted database).
@@ -111,3 +140,5 @@ repair.
 - Keep higher Bloom levels from drifting: rewrite instead of relabel.
 - An evaluation set of professor-rated questions, to measure each change end to end.
 - Smaller slide images, and reusing the versions' worked answers when writing their keys.
+- Cut the key writer's input (about 46k tokens per batch, the largest remaining cost): find what fills it and
+  send each batch only what its questions need.
