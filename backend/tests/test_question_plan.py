@@ -69,7 +69,7 @@ def test_without_course_material_the_planner_and_writer_are_told_to_go_ahead(api
     write(api, bare["id"], 1)
     for purpose in ("plan_exam", "generate_questions"):
         calls = ai.calls_for(purpose)
-        assert calls and all("NO COURSE MATERIAL" in call["input"] for call in calls), purpose
+        assert calls and all("NO COURSE MATERIAL" in call["instructions"] + call["input"] for call in calls), purpose
     # The shared grounding rule says so too, for every step.
     assert "never tell anyone to wait for it before writing" in generator_instructions(DataFramer())
 

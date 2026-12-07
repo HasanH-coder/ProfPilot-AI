@@ -148,7 +148,7 @@ def test_the_writer_and_the_quality_check_see_each_case(api, supabase, db_a, ai)
     started = api.post(f"/api/assessments/{assessment['id']}/exam", json={"mode": "full"}, headers=auth())
     assert wait_for_run(api, started.json()["run"]["id"])["status"] == "succeeded"
 
-    writing = ai.calls_for("generate_questions")[0]["input"]
+    writing = ai.calls_for("generate_questions")[0]["instructions"] + ai.calls_for("generate_questions")[0]["input"]
     assert "THE SECTIONS" in writing and "5,000 transactions" in writing
     # The answer keys, written on request, are written on the case too; so is the quality check.
     exam = api.get(f"/api/assessments/{assessment['id']}/exam", headers=auth()).json()

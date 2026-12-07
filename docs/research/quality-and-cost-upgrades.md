@@ -25,4 +25,89 @@ edited is changed by code).
 
 ## Results
 
-(Filled in after the changes were tested; see below.)
+All measured on 2026-12-07 with this branch's code against the real OpenAI models and real data from the
+hosted database (read only; nothing was written to it).
+
+### Tests
+
+551 backend tests pass (524 on `main`, plus 27 new in `tests/test_quality_upgrades.py` and
+`tests/test_revisions.py`); ruff is clean. Five existing tests now read the request's instructions as well as
+its input, because the approved context moved there.
+
+### Choice order (#1)
+
+Over 800 simulated questions whose writer put the intended answer second, the answer landed in A, B, C and D
+150–250 times each (200 expected). On the 134 real MCQs, 123 would be reshuffled, 9 are numeric or already in
+order, and 2 keep their order because their choices refer to each other.
+
+### Item-writing flaws (#2)
+
+On the 134 real MCQs, after tuning the rules on them, the checker flags 15 (11%): 5 word repeats, 5 absolute
+terms only in wrong choices, 3 clearly-longest correct choices, and 2 unemphasised negative stems. This is in
+line with the grading of 40 questions by hand. Rules that flagged ordinary scenario text ("at least",
+"false positives", "always-negative baseline", a "not" in the scenario) were narrowed until they didn't.
+
+### Blind key checks (#3)
+
+| | Result |
+|---|---|
+| Real keyed MCQs checked | 134 |
+| First blind solve (light model, choices reordered) agreed with the stored key | 134 (100%) |
+| Second solves needed, keys disputed | 0, 0 |
+| Cost | $0.0098 in all (about $0.00007 per question), 14.5 s |
+
+No false alarms on keys that were graded correct by hand, at almost no cost. The check runs at the same time as
+the key writer, so writing keys takes no longer. A dispute appears only when two independent blind solves agree
+the key is wrong.
+
+### Prompt caching (#4)
+
+Four requests sharing a 17k-token prefix (the generator's instructions and an exam's worth of shared context),
+with the reasoning model:
+
+| Set-up | Cached tokens | Cost of the 4 requests |
+|---|---|---|
+| As on `main`: a new marker code per request | 0 (every input token billed as a cache write, 1.25x) | $0.175 |
+| One code per job, context in the input, sent together | 17k (only the instructions of one request) | $0.139 |
+| One code per job, context in the instructions, sent together | 17k (one request of three) | $0.133 |
+| **As on this branch: context in the instructions, 2 s head start** | **52k (every later request, 99.9%)** | **$0.050 (−71%)** |
+
+Two findings decided the design:
+
+- The cache stops where the instructions end and where the whole input ends. A shared context at the start of
+  the input is never reused when each batch adds its own text after it, even as a separate message. So the
+  shared, professor-approved context moved into the instructions.
+- Requests sent at the same instant mostly miss each other's cache. A 2-second head start for the first was
+  enough for every other request to hit it.
+
+On `main`, every input token is billed as a cache write (1.25x the input price) and nothing is ever read back:
+today's real cost is somewhat above the earlier estimates.
+
+**Estimated effect on a typical exam.** The writer's shared prefix is about 10–13k tokens per batch, over about 6
+batches. Caching it cuts roughly $0.10–0.15 from question writing, about a quarter to a third of a typical
+assessment's AI cost (about $0.41 at list prices). The answer-key batches and the versions save in the same way, on
+a smaller scale. The job logs on this branch now show the real figure (#5).
+
+**Trade-off to know.** The professor's approved spec, brief and plan are now part of the instructions. They were
+already treated as the professor's binding instructions; text from uploaded files (previous exams, attachments,
+slides, excerpts) stays in the input inside the random data markers, as before.
+
+### Cost logging (#5)
+
+Each AI call now logs its model, cached tokens, cache writes and reasoning tokens. Each job logs its totals with
+an estimated cost in dollars (`app/ai/pricing.py` holds the list prices). These are kept in the logs only. Storing
+them in `ai_runs` would need a migration, which this branch avoids.
+
+### Batch failures (#6) and internal text in keys (#7)
+
+These are covered by unit tests. A failed batch no longer cancels the others, and generating again writes only
+the missing questions. Keys that say "the revised item", "Bloom's" or "as planned" are sent back once for a
+repair.
+
+## Not done (next steps)
+
+- Store per-call cost in `ai_runs` (needs a migration on the hosted database).
+- Semantic duplicate checks across batches and across an assessment's earlier quizzes.
+- Keep higher Bloom levels from drifting: rewrite instead of relabel.
+- An evaluation set of professor-rated questions, to measure each change end to end.
+- Smaller slide images, and reusing the versions' worked answers when writing their keys.

@@ -353,7 +353,7 @@ def test_every_writer_sees_every_questions_target(api, supabase, db_a, ai):
     interpret_and_approve(api, assessment["id"])
     generate(api, assessment["id"])
     for call in ai.calls_for("generate_questions"):
-        plan_text = call["input"].split("FULL EXAM PLAN")[1].split("QUESTIONS ALREADY WRITTEN")[0]
+        plan_text = call["instructions"].split("FULL EXAM PLAN (for context)")[-1]  # in the shared, cached instructions
         assert all(f"target: {tasks[n - 1]} the idea of topic {n}" in plan_text for n in range(1, 11))
     assert not ai.calls_for("replan_exam")  # distinct targets: nothing to send back
 

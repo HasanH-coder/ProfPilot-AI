@@ -567,7 +567,7 @@ def _batches(texts: Sequence[str]) -> list[list[str]]:
 
 
 async def gather_limited(
-    limit: int, coroutines: Sequence[Awaitable[Any]], *, finish_others: bool = False, stagger: float = 0.0
+    limit: int, coroutines: Sequence[Awaitable[Any]], *, finish_others: bool = False, head_start: float = 0.0
 ) -> list[Any]:
     """Runs coroutines concurrently, at most `limit` at a time, keeping order.
 
@@ -576,8 +576,8 @@ async def gather_limited(
     others run to the end first (their results are kept by their own side
     effects, such as saved questions), and then the first error is raised.
 
-    `stagger`: seconds the others wait after the first starts, so they can read
-    the prompt prefix it has just cached instead of each paying for it in full.
+    `head_start`: seconds the first runs alone, so the others find its prompt
+    in OpenAI's cache (requests sent at the same instant mostly miss it).
     """
     semaphore = asyncio.Semaphore(max(1, limit))
     results: list[Any] = [None] * len(coroutines)
@@ -586,8 +586,8 @@ async def gather_limited(
     async def run(index: int, coroutine: Awaitable[Any]) -> None:
         started = False
         try:
-            if index and stagger > 0:
-                await asyncio.sleep(stagger)
+            if index and head_start > 0:
+                await asyncio.sleep(head_start)
             async with semaphore:
                 started = True
                 results[index] = await coroutine

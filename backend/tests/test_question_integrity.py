@@ -251,7 +251,10 @@ def test_a_leak_across_batches_is_caught_by_the_final_review(api, supabase, db_a
 
     def leaks_across_batches(call):
         result = well_behaved_batch(call)
-        planned = {int(n): kind for n, kind in _PLAN_ENTRY.findall(call["input"].split("WRITE THESE QUESTIONS NOW")[0])}
+        planned = {
+            int(n): kind
+            for n, kind in _PLAN_ENTRY.findall((call["instructions"] + call["input"]).split("WRITE THESE QUESTIONS NOW")[0])
+        }
         mine = {q.number for q in result.questions}
         elsewhere = [n for n, kind in planned.items() if kind == "mcq" and n not in mine]
         target = next((q for q in result.questions if q.type != "mcq"), None)

@@ -21,7 +21,7 @@ from app.core.errors import AIServiceError, AppError, ConflictError
 from app.db.supabase import Database
 from app.schemas.ai import AnswerKeyBatch, QuestionKey
 from app.services.document_retrieval import DocumentRetrievalService, assign_refs, render_excerpts
-from app.services.exam_generation import GenerationContext, load_generation_context, question_effort
+from app.services.exam_generation import GenerationContext, load_generation_context, question_effort, with_job_context
 from app.services.exam_store import ExamStore, FullExam, has_answer_key, render_question, row_to_content
 from app.services.jobs import RunContext
 from app.services.key_check import KeyChecker
@@ -278,11 +278,11 @@ class AnswerKeyService:
         batch, first = await asyncio.gather(
             self.ai.parse_with_files(
                 purpose="write_answer_keys",
-                instructions=answer_key_instructions(framer),
+                # The brief is the same for every batch: in the instructions, it is cached after the first.
+                instructions=with_job_context(answer_key_instructions(framer), ["APPROVED BRIEF\n" + ctx.enhanced_prompt]),
                 text="\n\n".join(
                     part
                     for part in [
-                        "APPROVED BRIEF\n" + ctx.enhanced_prompt,
                         sources,
                         "THE QUESTIONS, AS THE PROFESSOR SAVED THEM (application data)\n"
                         + framer.block("questions", "questions", "\n\n".join(listing)),

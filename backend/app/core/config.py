@@ -70,9 +70,9 @@ class Settings(BaseSettings):
     # ready sooner (each call re-reads the shared context, so it costs a little more). Lower it when many
     # professors generate at the same time and OpenAI's per-minute limits are reached.
     max_concurrent_generation_calls: int = 6
-    # Seconds the other question-writing calls of a job wait after the first starts, so they read the shared
-    # instructions and exam context from OpenAI's prompt cache instead of each paying for them in full.
-    generation_cache_stagger_seconds: float = Field(default=3.0, ge=0, le=60)
+    # Seconds a job's first question-writing call runs alone, so the others read its instructions and exam
+    # context from OpenAI's prompt cache (sent at the same instant, most miss it). Measured: 2 s was enough.
+    generation_cache_head_start_seconds: float = Field(default=2.0, ge=0, le=30)
 
     # --- Spending and load controls (see app/core/limits.py) -----------------------
     # Requests that may start AI work (any call other than a read that reaches the AI), per professor,

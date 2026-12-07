@@ -268,7 +268,12 @@ def test_a_jobs_question_writers_share_their_instructions_and_cache_key(api, sup
     ready_exam(api, supabase, db_a, keys=False, number_of_versions=1)
     calls = ai.calls_for("generate_questions")
     assert len(calls) > 1
-    assert len({call["instructions"] for call in calls}) == 1  # one marker code for the job
+    # One marker code for the job, and the approved spec, brief and plan in the shared (cached) instructions…
+    assert len({call["instructions"] for call in calls}) == 1
+    shared = calls[0]["instructions"]
+    assert "APPROVED EXAM SPEC" in shared and "FULL EXAM PLAN" in shared
+    # …while data from uploaded files stays in each request's own input.
+    assert all("APPROVED EXAM SPEC" not in call["input"] and "SLIDE" in call["input"].upper() for call in calls)
     keys = {call["cache_key"] for call in calls}
     assert len(keys) == 1 and next(iter(keys)).startswith("pp-questions-")
 
@@ -341,14 +346,14 @@ def test_without_finish_others_a_failure_still_cancels_the_rest():
     assert finished == []
 
 
-def test_the_other_batches_start_after_the_stagger():
+def test_the_others_start_after_the_first_ones_head_start():
     started: list[float] = []
 
     async def mark() -> None:
         started.append(time.monotonic())
 
     async def main() -> None:
-        await gather_limited(4, [mark() for _ in range(3)], stagger=0.05)
+        await gather_limited(4, [mark() for _ in range(3)], head_start=0.05)
 
     asyncio.run(main())
     assert started[1] - started[0] >= 0.04 and abs(started[2] - started[1]) < 0.04

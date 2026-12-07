@@ -49,9 +49,9 @@ def _reset_rate_limits() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _no_cache_stagger(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fake calls have no prompt cache to wait for (tests of the stagger set it themselves)."""
-    monkeypatch.setattr(settings, "generation_cache_stagger_seconds", 0.0)
+def _no_cache_head_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake calls have no prompt cache to wait for."""
+    monkeypatch.setattr(settings, "generation_cache_head_start_seconds", 0.0)
 
 
 @pytest.fixture

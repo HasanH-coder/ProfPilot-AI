@@ -88,7 +88,7 @@ def test_an_existing_exam_keeps_the_requirements_it_was_written_from(api, supaba
     assert keyed.status_code == 200, keyed.text
 
     for purpose in ("revise_question", "write_answer_keys"):
-        text = ai.calls_for(purpose)[-1]["input"]
+        text = ai.calls_for(purpose)[-1]["instructions"] + ai.calls_for(purpose)[-1]["input"]
         assert written_from in text and EDITED not in text, purpose
     # Nothing about the exam asked for the assessment's edited brief to be turned into a spec.
     assert not ai.calls_for("update_spec_to_brief")

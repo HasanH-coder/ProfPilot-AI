@@ -199,15 +199,29 @@ class GenerationContext:
         return any(doc.category == "course_material" and doc.processing_status == "ready" for doc in self.documents)
 
     def common_sections(self, framer: DataFramer) -> list[str]:
+        return [*self.approved_sections(), *self.data_sections(framer)]
+
+    def approved_sections(self) -> list[str]:
+        """What the professor approved (the spec, the brief, their preferences): the same for every request of
+        a job, so a job's parallel requests can carry it in their instructions, where OpenAI caches it."""
+        return [
+            "APPROVED EXAM SPEC (approved by the professor; binding)\n" + json.dumps(self.spec.model_dump(), indent=1),
+            "APPROVED BRIEF (approved by the professor)\n" + self.enhanced_prompt,
+            render_preferences(self.preferences),
+            # Planning, writing, versions and revisions alike: without it, a plan that says to wait for material
+            # left the writer returning no question at all.
+            "" if self.has_course_material else NO_COURSE_MATERIAL,
+        ]
+
+    def data_sections(self, framer: DataFramer) -> list[str]:
+        """What comes from uploaded files (the previous exams' style, the image attachments): data, always
+        framed, and never in the instructions."""
         attachments = [
             f'- id {doc.id}: "{doc.original_name}"' + (f" — {(doc.summary or {}).get('summary', '')}" if doc.summary else "")
             for doc in self.attachments
             if doc.is_image
         ]
         return [
-            "APPROVED EXAM SPEC (approved by the professor; binding)\n" + json.dumps(self.spec.model_dump(), indent=1),
-            "APPROVED BRIEF (approved by the professor)\n" + self.enhanced_prompt,
-            render_preferences(self.preferences),
             render_style_profile(self.style, framer, planned=self.spec.question_count_max or self.spec.question_count_min),
             (
                 "IMAGE ATTACHMENTS (a question may show one by setting figure_document_id)\n"
@@ -215,9 +229,6 @@ class GenerationContext:
                 if attachments
                 else "IMAGE ATTACHMENTS: none."
             ),
-            # Planning, writing, versions and revisions alike: without it, a plan that says to wait for material
-            # left the writer returning no question at all.
-            "" if self.has_course_material else NO_COURSE_MATERIAL,
         ]
 
 
@@ -1000,6 +1011,17 @@ def variant_problems(batch: VariantBatch | VariantDraftBatch, sources: dict[int,
     return problems
 
 
+def with_job_context(instructions: str, sections: list[str]) -> str:
+    """A job's instructions followed by what every one of its requests shares (the professor's approved
+    settings, the sections and the plan). OpenAI's prompt cache reuses instructions that match word for word,
+    so the job's parallel requests pay for this once; the data from uploaded files stays in the input."""
+    shared = "\n\n".join(part for part in sections if part)
+    return (
+        instructions + "\n\nTHIS JOB'S APPROVED CONTEXT (the professor's approved settings and ProfPilot's plan; the order of "
+        "authority above still applies)\n\n" + shared
+    )
+
+
 def cache_key(assessment_id: str, kind: str) -> str:
     """The prompt_cache_key of an assessment's parallel requests of one kind: not its id, which stays here."""
     return f"pp-{kind}-" + hashlib.sha256(assessment_id.encode()).hexdigest()[:24]
@@ -1130,7 +1152,7 @@ class ExamGenerationService:
                     settings.max_concurrent_generation_calls,
                     [generate(batch) for batch in batches],
                     finish_others=True,
-                    stagger=settings.generation_cache_stagger_seconds,
+                    head_start=settings.generation_cache_head_start_seconds,
                 )
         finally:
             # Also when some batches failed: those written are saved.
@@ -1194,10 +1216,15 @@ class ExamGenerationService:
         ]
         targets = [line for line in plan_lines if int(line.split(".", 1)[0]) in {slot.number for slot in batch}]
         others = list(written)
-        sections = [
-            *ctx.common_sections(framer),
+        # The same for every batch of the job: carried in the instructions, which OpenAI caches (a shared
+        # prefix in the input is cached only up to where the instructions end).
+        shared = [
+            *ctx.approved_sections(),
             render_sections([(section.title, section.instructions) for section in plan.sections], framer),
             "FULL EXAM PLAN (for context)\n" + "\n".join(plan_lines),
+        ]
+        sections = [
+            *ctx.data_sections(framer),
             "QUESTIONS ALREADY WRITTEN (don't repeat them)\n"
             + ("\n".join(f"- {text[:240]}" for text in others[-40:]) if others else "(none yet)"),
             render_slides(pages, slides, framer),
@@ -1207,7 +1234,7 @@ class ExamGenerationService:
         ]
         batch_result = await self.ai.parse_with_files(
             purpose="generate_questions",
-            instructions=generator_instructions(framer, choices=ctx.mcq_choices, keys=False),
+            instructions=with_job_context(generator_instructions(framer, choices=ctx.mcq_choices, keys=False), shared),
             text="\n\n".join(part for part in sections if part),
             files=image_parts(images, slides),
             schema=DraftBatch,
@@ -1256,7 +1283,7 @@ class ExamGenerationService:
             settings.max_concurrent_generation_calls,
             work,
             finish_others=True,
-            stagger=settings.generation_cache_stagger_seconds,
+            head_start=settings.generation_cache_head_start_seconds,
         )
 
     async def write_variants(
@@ -1281,11 +1308,16 @@ class ExamGenerationService:
         )
         result = await self.ai.parse(
             purpose="write_variants",
-            instructions=variant_instructions(framer),
+            instructions=with_job_context(
+                variant_instructions(framer),
+                [
+                    *ctx.approved_sections(),
+                    render_sections([(section["title"], section.get("instructions")) for section in ordered_sections], framer),
+                ],
+            ),
             input="\n\n".join(
                 [
-                    *ctx.common_sections(framer),
-                    render_sections([(section["title"], section.get("instructions")) for section in ordered_sections], framer),
+                    *(part for part in ctx.data_sections(framer) if part),
                     f"Write the Version {label} equivalent of each of these Version {source_label} questions.",
                     f"VERSION {source_label} QUESTIONS (application data)\n"
                     + framer.block("questions", f"version {source_label}", listing),
