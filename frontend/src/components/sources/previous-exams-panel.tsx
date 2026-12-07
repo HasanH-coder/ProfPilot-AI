@@ -88,8 +88,13 @@ export function PreviousExamsPanel({ courseId, courseCode, professorId, initialF
   }
 
   // Reading that was interrupted (the tab closed) starts again; the backend ignores a file it is still reading.
+  // Started from a callback, not the effect's body: reading updates state once the request answers.
   useEffect(() => {
-    for (const file of initialFiles) if (file.status === "pending" || file.status === "processing") void startReading(file);
+    const waiting = initialFiles.filter((file) => file.status === "pending" || file.status === "processing");
+    if (waiting.length === 0) return;
+    void Promise.resolve().then(() => {
+      for (const file of waiting) void startReading(file);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the files the page opened with
   }, []);
 
