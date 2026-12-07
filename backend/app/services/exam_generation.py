@@ -44,6 +44,7 @@ from app.core.errors import AppError, ConflictError, InvalidInputError
 from app.core.timing import timed
 from app.db.supabase import Database
 from app.domain import distribution
+from app.domain.calibration import Calibration, render_calibration
 from app.domain.exam_style import StyleNumbers, length_problems, mix_problems, style_numbers
 from app.domain.item_flaws import arrange_choices
 from app.domain.setup import BLOOM_PRESETS
@@ -98,6 +99,7 @@ from app.services.lecture_knowledge import (
     unverified_formula_problems,
 )
 from app.services.prompt_interpreter import PromptInterpreterService
+from app.services.rated_exams import RatedExamService
 from app.services.slides import (
     WRITER_IMAGES,
     SlideIndex,
@@ -156,6 +158,8 @@ class GenerationContext:
     pages: dict[str, dict[int, dict[str, Any]]] = field(default_factory=dict)
     # The lecture PDFs downloaded for showing their slides, once per job (see slides.slide_images).
     files: dict[str, "asyncio.Future[bytes]"] = field(default_factory=dict)
+    # What the professor's rated exams show easy, medium and hard to be for their students (None without any).
+    calibration: Calibration | None = None
 
     @property
     def slides(self) -> SlideIndex:
@@ -225,6 +229,7 @@ class GenerationContext:
         ]
         return [
             render_style_profile(self.style, framer, planned=self.spec.question_count_max or self.spec.question_count_min),
+            render_calibration(self.calibration, framer),
             (
                 "IMAGE ATTACHMENTS (a question may show one by setting figure_document_id)\n"
                 + framer.block("attachments", "image attachments", "\n".join(attachments))
@@ -271,7 +276,11 @@ async def load_generation_context(
     if snapshot is not None:
         spec = ExamSpec.model_validate(snapshot)
         brief = exam.get("enhanced_prompt_snapshot") or brief  # type: ignore[union-attr]
-    knowledge, pages = await asyncio.gather(context.get_knowledge(documents), context.get_pages(documents))
+    knowledge, pages, calibration = await asyncio.gather(
+        context.get_knowledge(documents),
+        context.get_pages(documents),
+        RatedExamService(db).calibration_for_assessment(record),
+    )
     return GenerationContext(
         record=record,
         spec=spec,
@@ -281,6 +290,7 @@ async def load_generation_context(
         preferences=preferences,
         knowledge=knowledge,
         pages=pages,
+        calibration=calibration,
     )
 
 
@@ -1115,6 +1125,8 @@ class ExamGenerationService:
         # question's, or all of them, from the saved questions), so no quality check runs here either.
         await run.stage("finalizing")
         await self.store.update_exam(exam_id, {"status": "ready", "error_message": None})
+        # The exam joins the course's rated exams, each question with the level ProfPilot expected for it.
+        await RatedExamService(self.db).sync_generated_quietly(ctx.record.id)
         from app.services.exam_builder import start_finish_job  # avoids an import cycle
 
         try:

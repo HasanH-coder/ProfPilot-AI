@@ -16,6 +16,7 @@ from app.domain.exam_style import render_style_numbers, style_numbers
 from app.domain.setup import AssessmentSetup
 from app.schemas.ai import StyleProfile
 from app.schemas.common import parse_id
+from app.services.rated_sources import rated_document_ids
 
 # The private Storage bucket that holds the professor's uploaded files.
 BUCKET = "assessment-files"
@@ -24,7 +25,7 @@ ASSESSMENT_COLUMNS = (
     "id, status, updated_at, course_id, exam_name, duration_minutes, mcq_percentage, "
     "subjective_percentage, number_of_versions, easy_percentage, medium_percentage, "
     "hard_percentage, learning_focus, bloom_distribution, additional_notes, professor_prompt, enhanced_prompt, exam_spec, "
-    "spec_status, spec_generated_at, spec_approved_at, generation_mode, "
+    "spec_status, spec_generated_at, spec_approved_at, generation_mode, use_rated_exams, "
     "course:courses(id, code, name)"
 )
 
@@ -78,6 +79,8 @@ class AssessmentRecord:
     spec_generated_at: str | None
     spec_approved_at: str | None
     generation_mode: str | None
+    # Written from the course's rated exams (see rated_exams.py) rather than previous exams uploaded here.
+    use_rated_exams: bool = True
 
     @property
     def title(self) -> str | None:
@@ -145,11 +148,12 @@ class AssessmentContextService:
             spec_generated_at=row.get("spec_generated_at"),
             spec_approved_at=row.get("spec_approved_at"),
             generation_mode=row.get("generation_mode"),
+            use_rated_exams=bool(row.get("use_rated_exams", True)),
         )
 
     async def list_documents(self, assessment_id: str) -> list[DocumentRecord]:
         # The assessment's own uploads and its links to course sources, read at once.
-        direct_rows, links = await concurrently(
+        direct_rows, links, project = await concurrently(
             self.db.select(
                 "documents",
                 columns=DOCUMENT_COLUMNS,
@@ -162,8 +166,22 @@ class AssessmentContextService:
                 filters=[("exam_project_id", "eq", assessment_id), ("professor_id", "eq", self.db.professor_id)],
                 order=[("created_at", "asc")],
             ),
+            self.db.select_one(
+                "exam_projects",
+                columns="course_id, use_rated_exams",
+                filters=[("id", "eq", assessment_id), ("professor_id", "eq", self.db.professor_id)],
+            ),
         )
         selected_ids = [link["document_id"] for link in links]
+        # The course's rated previous exams, when this assessment is written from them: they are read for
+        # style like previous exams uploaded here, and their rated questions calibrate difficulty.
+        if project and project.get("course_id") and project.get("use_rated_exams", True):
+            rated_ids = await rated_document_ids(self.db, project["course_id"])
+            if rated_ids:
+                selected_ids = [*selected_ids, *rated_ids]
+                # They stand in for previous exams uploaded on the assessment itself (which are set aside, not
+                # deleted: they are used again if the professor unticks "use my rated exams").
+                direct_rows = [row for row in direct_rows if row["category"] != "previous_exam"]
         selected_rows = (
             await self.db.select(
                 "documents",

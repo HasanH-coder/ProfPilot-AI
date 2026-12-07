@@ -135,6 +135,137 @@ export type Database = {
           },
         ];
       };
+      rated_exams: {
+        Row: {
+          course_id: string;
+          created_at: string;
+          document_id: string | null;
+          exam_project_id: string | null;
+          id: string;
+          origin: string;
+          professor_id: string;
+          title: string;
+          updated_at: string;
+        };
+        Insert: {
+          course_id: string;
+          created_at?: string;
+          document_id?: string | null;
+          exam_project_id?: string | null;
+          id?: string;
+          origin: string;
+          professor_id?: string;
+          title: string;
+          updated_at?: string;
+        };
+        Update: {
+          course_id?: string;
+          created_at?: string;
+          document_id?: string | null;
+          exam_project_id?: string | null;
+          id?: string;
+          origin?: string;
+          professor_id?: string;
+          title?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "rated_exams_course_id_fkey";
+            columns: ["course_id"];
+            isOneToOne: false;
+            referencedRelation: "courses";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "rated_exams_document_id_fkey";
+            columns: ["document_id"];
+            isOneToOne: true;
+            referencedRelation: "documents";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "rated_exams_exam_project_id_fkey";
+            columns: ["exam_project_id"];
+            isOneToOne: true;
+            referencedRelation: "exam_projects";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "rated_exams_professor_id_fkey";
+            columns: ["professor_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      rated_questions: {
+        Row: {
+          basis: string | null;
+          created_at: string;
+          difficulty: string | null;
+          id: string;
+          label: string;
+          marks: number | null;
+          percent_correct: number | null;
+          position: number;
+          professor_id: string;
+          prompt: string;
+          question_type: string | null;
+          rated_exam_id: string;
+          topic: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          basis?: string | null;
+          created_at?: string;
+          difficulty?: string | null;
+          id?: string;
+          label: string;
+          marks?: number | null;
+          percent_correct?: number | null;
+          position: number;
+          professor_id?: string;
+          prompt: string;
+          question_type?: string | null;
+          rated_exam_id: string;
+          topic?: string | null;
+          updated_at?: string;
+        };
+        Update: {
+          basis?: string | null;
+          created_at?: string;
+          difficulty?: string | null;
+          id?: string;
+          label?: string;
+          marks?: number | null;
+          percent_correct?: number | null;
+          position?: number;
+          professor_id?: string;
+          prompt?: string;
+          question_type?: string | null;
+          rated_exam_id?: string;
+          topic?: string | null;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "rated_questions_professor_id_fkey";
+            columns: ["professor_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "rated_questions_rated_exam_id_fkey";
+            columns: ["rated_exam_id"];
+            isOneToOne: false;
+            referencedRelation: "rated_exams";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       courses: {
         Row: {
           code: string;
@@ -446,6 +577,7 @@ export type Database = {
           status: string;
           subjective_percentage: number | null;
           updated_at: string;
+          use_rated_exams: boolean;
         };
         Insert: {
           additional_notes?: string | null;
@@ -473,6 +605,7 @@ export type Database = {
           status?: string;
           subjective_percentage?: number | null;
           updated_at?: string;
+          use_rated_exams?: boolean;
         };
         Update: {
           additional_notes?: string | null;
@@ -500,6 +633,7 @@ export type Database = {
           status?: string;
           subjective_percentage?: number | null;
           updated_at?: string;
+          use_rated_exams?: boolean;
         };
         Relationships: [
           {

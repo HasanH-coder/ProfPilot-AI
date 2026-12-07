@@ -40,3 +40,15 @@ A lecture PDF has every slide's words kept page by page as it's read (from the f
 Apply `20261016160000_course_sources.sql` after the existing migrations, then regenerate Supabase TypeScript types. The migration is versioned only; it is not applied automatically or to a live project by this branch.
 
 Keeping every slide's words needs `20261028120000_page_understanding.sql` (the `document_pages` table and `search_document_pages`), applied before the backend that uses it is started.
+
+## Previous exams and difficulty
+
+Easy, medium and hard are defined by results: the share of a professor's students who answered a question correctly (easy 75% or more, medium 33% up to 75%, hard under 33%; `backend/app/domain/difficulty_scale.py`, mirrored in `frontend/src/lib/rated-exams/scale.ts`).
+
+- **Sources → Previous exams and difficulty** (per course): the professor saves a previous exam, ProfPilot lists its questions, and the professor enters each question's share of students correct, or picks a level. Typing a share fills in the level it suggests (computed in code); the professor may still choose a different level, which is then stored as their own rating with the share kept for reference. Tables `rated_exams` and `rated_questions` (`20261207120000_difficulty_calibration.sql`); API `backend/app/api/rated_exams.py`.
+- **Generation page**: when the course has rated questions, "Use my rated exams as the basis for easy, medium and hard" appears (on by default; `exam_projects.use_rated_exams`). Ticked, the saved exams replace previous exams uploaded on the assessment, and the AI is shown real examples of each level for these students (`DIFFICULTY CALIBRATION` in the prompts). Unticked, the upload box works as before.
+- **Generated exams** are added to the course's list when generation finishes, each question with ProfPilot's expected level, marked *predicted*. Predicted levels are never shown to the AI as evidence (it would only learn to agree with itself) until the professor enters real results for them. Once any question is rated, later generations don't overwrite that exam.
+
+- **Each professor's own.** Rated exams, ratings and courses are rows of one professor (Row Level Security on `professor_id`). Two professors teaching the same course each have their own course row, so neither ever sees, nor is calibrated by, the other's ratings.
+
+Apply the migration after the existing ones.

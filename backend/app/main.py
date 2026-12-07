@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import assessments, assistant, exams, health, preferences
+from app.api import assessments, assistant, exams, health, preferences, rated_exams
 from app.core.config import settings
 from app.core.errors import install_error_handlers
 from app.db.supabase import close_http_client
@@ -46,3 +46,4 @@ app.include_router(assessments.router)
 app.include_router(exams.router)
 app.include_router(assistant.router)
 app.include_router(preferences.router)
+app.include_router(rated_exams.router)

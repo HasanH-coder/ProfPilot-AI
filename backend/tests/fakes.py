@@ -62,6 +62,8 @@ OWNED = {
     "professor_preferences",
     "preference_signals",
     "exam_builder_messages",
+    "rated_exams",
+    "rated_questions",
 }
 
 DEFAULTS: dict[str, dict[str, Any]] = {

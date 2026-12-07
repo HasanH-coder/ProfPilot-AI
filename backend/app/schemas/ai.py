@@ -306,6 +306,25 @@ class PreviousExamQuestion(BaseModel):
     topic: str
 
 
+class ExtractedQuestion(BaseModel):
+    """One question read out of a previous exam, for the professor to rate."""
+
+    # The number as printed ("3", "2b").
+    label: str
+    # The question as printed, with its choices if it has them (not the case it builds on).
+    prompt: str
+    type: QuestionType
+    marks: float | None
+    topic: str
+
+
+class ExtractedExam(BaseModel):
+    """The questions of one previous exam, in order."""
+
+    title: str | None
+    questions: list[ExtractedQuestion]
+
+
 class StyleProfile(BaseModel):
     """How the professor's previous exams look. Only traits the exams support."""
 
