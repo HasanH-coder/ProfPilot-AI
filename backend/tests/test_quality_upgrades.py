@@ -20,10 +20,10 @@ from app.schemas.ai import AnswerKeyBatch, ChoiceOut, QuestionContent, QuestionK
 from app.services.answer_keys import internal_text_problems
 from app.services.exam_generation import keep_last_copies, variant_problems
 from app.services.key_check import KEY_DISPUTE
-from tests.fakes import blind_solver
+from tests.fakes import blind_solver, shown_questions
 from tests.helpers import auth, wait_for_run
-from tests.model import make_content
-from tests.test_revisions import ready_exam, version_a
+from tests.model import make_content, well_behaved_batch
+from tests.test_revisions import ready_exam, run, version_a
 
 
 def mcq(prompt: str, choices: list[str], correct: str | None = None) -> QuestionContent:
@@ -244,6 +244,49 @@ def test_a_doubt_the_second_solve_settles_leaves_the_key_as_it_is(api, supabase,
     _write_keys(api, exam)
     keyed = api.get(f"/api/exams/{exam['id']}", headers=auth()).json()["questions"]
     assert not any(KEY_DISPUTE in (q.get("explanation") or "") for q in keyed)
+
+
+def _writer_meaning_a(call):
+    """The question writer, meaning its choice A (before the choices are put in a fair order) as correct."""
+    batch = well_behaved_batch(call)
+    for draft in batch.questions:
+        draft.intended_choice = "a " if draft.type == "mcq" else None  # tidied, like any id it gives
+    return batch
+
+
+def test_a_key_its_writer_meant_otherwise_is_solved_again_and_noted_when_that_solve_agrees(api, supabase, db_a, ai):
+    ai.on("generate_questions", _writer_meaning_a)
+    exam = ready_exam(api, supabase, db_a, keys=False, number_of_versions=1)
+    mcqs = [q for q in version_a(exam) if q["type"] == "mcq"]
+    meant = {q["prompt"]: next(c["text"] for c in q["choices"] if c["text"].startswith("Option A ")) for q in mcqs}
+    # Kept as the choice's text, wherever the choice landed, and never shown.
+    stored = run(db_a.select("exam_questions", filters=[("exam_id", "eq", exam["id"])]))
+    assert {row["prompt"]: row["intended_answer"] for row in stored if row["type"] == "mcq"} == meant
+    assert not any("intended" in field.lower() for q in exam["questions"] for field in q)
+
+    # The first solve agrees with the key (B); a second, strong solve agrees with the writer.
+    pick_b, pick_meant = _choice_text(exam, 1), lambda prompt: next(t for p, t in meant.items() if p in prompt)
+    ai.on("check_answer_keys", lambda call: blind_solver(pick_meant if call["model"] == "gpt-6.1-sol" else pick_b)(call))
+    _write_keys(api, exam)
+    doubted = {q["prompt"] for q in mcqs if q["choices"][1]["text"] != meant[q["prompt"]]}
+    again = [prompt for call in ai.calls_for("check_answer_keys") if call["model"] == "gpt-6.1-sol"
+             for _, prompt, _ in shown_questions(call["input"])]  # fmt: skip
+    assert doubted and sorted(next(p for p in meant if p in prompt) for prompt in again) == sorted(doubted)
+    keyed = {q["prompt"]: q for q in api.get(f"/api/exams/{exam['id']}", headers=auth()).json()["questions"]}
+    for prompt in meant:
+        note = keyed[prompt].get("explanation") or ""
+        assert (KEY_DISPUTE in note) == (prompt in doubted)
+        assert prompt not in doubted or "the question's writer and a second solve, without seeing this key" in note
+
+
+def test_the_professors_rewording_drops_the_writers_intended_answer(api, supabase, db_a, ai):
+    ai.on("generate_questions", _writer_meaning_a)
+    exam = ready_exam(api, supabase, db_a, keys=False, number_of_versions=1)
+    question = next(q for q in version_a(exam) if q["type"] == "mcq")
+    edited = api.patch(f"/api/questions/{question['id']}", json={"prompt": "A reworded stem?"}, headers=auth())
+    assert edited.status_code == 200, edited.text
+    row = run(db_a.select("exam_questions", filters=[("id", "eq", question["id"])]))[0]
+    assert row["intended_answer"] is None
 
 
 def test_a_check_that_cannot_run_never_stops_the_keys(api, supabase, db_a, ai):

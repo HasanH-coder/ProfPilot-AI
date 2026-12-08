@@ -382,6 +382,8 @@ class QuestionRevisionService:
         }
         if "section_id" in sent:
             values["section_id"] = changes["section_id"]
+        if content_changed:
+            values["intended_answer"] = None  # the wording is the professor's now, not its writer's
         updated = await self._change(question, values, source="manual_edit", instruction="Edited by the professor")
         ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False, exam=exam)
         return {"question": updated, **await self._version_warnings(updated, ctx)}

@@ -31,7 +31,7 @@ QUESTION_COLUMNS = (
     "id, exam_id, version_id, section_id, slot_id, position, type, difficulty, cognitive_level, points, prompt, "
     "choices, correct_choice, subparts, answer, solution, rubric, explanation, concepts, "
     "learning_objectives, source_refs, figure_document_id, estimated_minutes, status, "
-    "needs_solution_review, created_at, updated_at"
+    "needs_solution_review, intended_answer, created_at, updated_at"
 )
 # The fields a revision snapshot captures and a restore puts back.
 SNAPSHOT_FIELDS = (
@@ -54,6 +54,7 @@ SNAPSHOT_FIELDS = (
     "estimated_minutes",
     "section_id",
     "needs_solution_review",
+    "intended_answer",
 )
 VERSION_LABELS = "ABCDEFGHIJKLMNOPQRST"
 _POINTS_TOLERANCE = 0.01
@@ -90,7 +91,8 @@ class FullExam:
 
 def draft_to_content(draft: QuestionDraft) -> QuestionContent:
     """A question written without its answer key, as stored: every key field empty until the key is
-    written (on request, from the saved wording)."""
+    written (on request, from the saved wording), and the text of the choice its writer meant as correct."""
+    intended = (draft.intended_choice or "").strip().upper()
     return normalize_content(
         QuestionContent(
             type=draft.type,
@@ -114,6 +116,7 @@ def draft_to_content(draft: QuestionDraft) -> QuestionContent:
             source_excerpt_ids=draft.source_excerpt_ids,
             estimated_minutes=draft.estimated_minutes,
             figure_document_id=draft.figure_document_id,
+            intended_answer=next((choice.text for choice in draft.choices or [] if choice.id == intended), None),
         )
     )
 
@@ -584,6 +587,7 @@ def content_to_row(
         "figure_document_id": figure,
         "estimated_minutes": round(content.estimated_minutes, 1),
         "needs_solution_review": False,
+        "intended_answer": content.intended_answer if content.type == "mcq" else None,
     }
 
 

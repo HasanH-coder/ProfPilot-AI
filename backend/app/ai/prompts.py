@@ -751,6 +751,12 @@ QUESTIONS_ONLY = (
     "to a student who knows the idea, and every other question has one defensible answer a marker can "
     "check, with everything needed to reach it."
 )
+# Every writer of a question without its key records the choice it meant as correct (see key_check.py).
+INTENDED_CHOICE = (
+    "INTENDED CHOICE. Set intended_choice to the id of the one correct choice of a multiple-choice question, "
+    "as you wrote it, and to null for any other question. Students never see it: the answer key, written "
+    "later and separately, is checked against it."
+)
 
 
 def generator_instructions(framer: DataFramer, *, choices: int = 4, keys: bool = True) -> str:
@@ -768,6 +774,7 @@ def generator_instructions(framer: DataFramer, *, choices: int = 4, keys: bool =
             "(cognitive_level) and points, and follow the ExamSpec and enhanced prompt."
         ),
         "" if keys else QUESTIONS_ONLY,
+        "" if keys else INTENDED_CHOICE,
         "SECTIONS AND CASES. Each planned question shows its section in brackets, and THE SECTIONS shows what "
         "students read under each section heading, just before its questions. When that text is a case (a "
         "scenario with its data), write the question on the case: use its facts and data exactly as given, "
@@ -901,6 +908,7 @@ def variant_instructions(framer: DataFramer) -> str:
         "of choices. A question shown under a case (a section's scenario, printed once for every version) "
         "keeps using that case exactly as written: vary what the question itself adds, its wording and its "
         "choices, never the case.",
+        INTENDED_CHOICE,
         FORMULA_FIDELITY,
         DIFFICULTY_GUIDE,
         DIFFICULTY_WRITING,
@@ -1000,6 +1008,7 @@ def reviser_instructions(framer: DataFramer) -> str:
         "question genuinely assesses. Summarise what changed in change_summary.",
         "If the instruction asks for something impossible or unsafe for an exam, make the "
         "closest reasonable change and explain it in change_summary.",
+        INTENDED_CHOICE,
         FORMULA_FIDELITY,
         DIFFICULTY_GUIDE,
         DIFFICULTY_WRITING,

@@ -11,6 +11,7 @@ checked in code before anything is saved.
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field
+from pydantic.json_schema import SkipJsonSchema
 
 QuestionType = Literal["mcq", "short_answer", "long_answer", "problem"]
 Difficulty = Literal["easy", "medium", "hard"]
@@ -449,6 +450,9 @@ class QuestionContent(BaseModel):
     source_excerpt_ids: list[str]
     estimated_minutes: float = Field(gt=0, le=600)
     figure_document_id: str | None
+    # For multiple choice: the text of the choice its writer meant as correct (QuestionDraft.intended_choice).
+    # Kept with the question, never asked of the AI.
+    intended_answer: SkipJsonSchema[str | None] = None
 
 
 class GeneratedQuestion(QuestionContent):
@@ -483,6 +487,9 @@ class QuestionDraft(BaseModel):
     source_excerpt_ids: list[str]
     estimated_minutes: float = Field(gt=0, le=600)
     figure_document_id: str | None
+    # For multiple choice: the id of the choice written to be correct, null otherwise. Never shown to
+    # students: the answer key, written later, is checked against it.
+    intended_choice: str | None
 
 
 class GeneratedDraft(QuestionDraft):

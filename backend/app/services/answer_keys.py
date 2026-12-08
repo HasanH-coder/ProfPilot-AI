@@ -301,10 +301,13 @@ class AnswerKeyService:
             checker.solve(solved, context=sources, files=files, model=settings.light_model),
         )
         keys = {key.number: key for key in batch.keys}
+        # The choice each question's writer meant as correct, while that choice reads as it was written.
+        intended = [next((c["id"] for c in row["choices"] if c["text"] == row.get("intended_answer")), None) for row in solved]
         disputes = await checker.disputes(
             solved,
             [(keys[index + 1].correct_choice or "").strip().upper() for index in mcqs],
             first,
+            intended=intended,
             context=sources,
             files=files,
         )
