@@ -203,6 +203,8 @@ export type Database = {
       rated_questions: {
         Row: {
           basis: string | null;
+          choice_counts: Json | null;
+          choices: Json | null;
           created_at: string;
           difficulty: string | null;
           id: string;
@@ -220,6 +222,8 @@ export type Database = {
         };
         Insert: {
           basis?: string | null;
+          choice_counts?: Json | null;
+          choices?: Json | null;
           created_at?: string;
           difficulty?: string | null;
           id?: string;
@@ -237,6 +241,8 @@ export type Database = {
         };
         Update: {
           basis?: string | null;
+          choice_counts?: Json | null;
+          choices?: Json | null;
           created_at?: string;
           difficulty?: string | null;
           id?: string;

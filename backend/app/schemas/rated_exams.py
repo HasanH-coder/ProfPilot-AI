@@ -1,6 +1,6 @@
 """Request and response bodies for rated exams (JSON in camelCase)."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -8,6 +8,20 @@ from app.schemas.common import ApiModel
 
 Level = Literal["easy", "medium", "hard"]
 Basis = Literal["measured", "rated", "predicted"]
+# What the professor enters for one choice: a number of students or a share of them.
+ChoiceCount = Annotated[float, Field(ge=0, le=1_000_000)]
+
+
+class RatedChoiceOut(ApiModel):
+    """One answer choice of a rated multiple-choice question."""
+
+    id: str
+    # Known for a question ProfPilot wrote; for a previous exam only the letter is (its text is in the prompt).
+    text: str | None = None
+    # Whether it is the key: null when unknown.
+    correct: bool | None = None
+    # For a wrong choice of a question ProfPilot wrote: the student error its writer named behind it.
+    error: str | None = None
 
 
 class RatedQuestionOut(ApiModel):
@@ -23,6 +37,9 @@ class RatedQuestionOut(ApiModel):
     basis: Basis | None
     # For a question ProfPilot wrote: the level it expected, kept once the professor enters how students did.
     predicted_difficulty: Level | None = None
+    # For multiple choice: its choices, and what the professor entered for each (by choice id), if anything.
+    choices: list[RatedChoiceOut] | None = None
+    choice_counts: dict[str, float] | None = None
 
 
 class RatedExamOut(ApiModel):
@@ -40,11 +57,15 @@ class RatedExamOut(ApiModel):
 
 
 class QuestionRatingIn(ApiModel):
-    """One question's rating: the share of students who got it right, or a level. Both empty clears it."""
+    """One question's rating: the share of students who got it right, or a level. Both empty clears it.
+
+    choice_counts, for multiple choice: how many students (or what share) picked each choice, by choice id. Left
+    out, what was saved stays; null or empty clears it."""
 
     question_id: str
     percent_correct: float | None = Field(default=None, ge=0, le=100)
     difficulty: Level | None = None
+    choice_counts: dict[str, ChoiceCount] | None = Field(default=None, max_length=26)
 
 
 class SaveRatingsIn(ApiModel):
