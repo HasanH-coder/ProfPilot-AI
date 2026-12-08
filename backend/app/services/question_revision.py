@@ -14,7 +14,7 @@ import re
 from typing import Any
 
 from app.ai.openai_service import Effort, OpenAIService, Usage
-from app.ai.prompts import DataFramer, reviser_instructions
+from app.ai.prompts import reviser_instructions
 from app.core.errors import ConflictError, InvalidInputError, NotFoundError
 from app.core.timing import timed
 from app.db.supabase import Database
@@ -167,7 +167,7 @@ class QuestionRevisionService:
         number = _number_of(full, question)
         siblings = full.version_questions(question["version_id"])
         others = [q["prompt"] for q in siblings if q["id"] != question["id"]]
-        framer = DataFramer()
+        framer = ctx.framer
         queries = [*(question.get("concepts") or [])[:3], instruction or question["prompt"][:400]]
         excerpts = assign_refs(
             await DocumentRetrievalService(self.db, self.ai, self.usage).search(
@@ -249,6 +249,7 @@ class QuestionRevisionService:
             max_output_tokens=20_000,
             validate=problems,
             usage=self.usage,
+            cache_key=framer.cache_key("revise"),
         )
         content = as_content(result.question)
         label = f"[{preset}] " if preset else ""
@@ -381,6 +382,8 @@ class QuestionRevisionService:
         }
         if "section_id" in sent:
             values["section_id"] = changes["section_id"]
+        if content_changed:
+            values["intended_answer"] = None  # the wording is the professor's now, not its writer's
         updated = await self._change(question, values, source="manual_edit", instruction="Edited by the professor")
         ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False, exam=exam)
         return {"question": updated, **await self._version_warnings(updated, ctx)}

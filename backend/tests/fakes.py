@@ -147,6 +147,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "estimated_minutes": None,
         "status": "draft",
         "needs_solution_review": False,
+        "intended_answer": None,
     },
     "question_revisions": {"instruction": None},
     "ai_runs": {

@@ -1,6 +1,6 @@
 """A lecture PDF is used the way a chat assistant uses a PDF: every slide's words are kept as it's read
 (no AI writes anything about the slides), the planner gets every word of every slide, and each writer
-and the reviewer see the slides themselves, as images, with their words.
+and the reviewer get their slides' words, and images of those that show more than their words.
 
 The fake model records exactly what each request showed it, so these tests check what reaches the
 model and what is kept, not how well a real model reads a slide.
@@ -20,7 +20,7 @@ from app.services.assessment_context import AssessmentContextService, DocumentRe
 from app.services.document_ingestion import DocumentIngestionService, TranscribedPage, Transcription
 from app.services.document_parsers import PDF, parse_document
 from app.services.document_retrieval import DocumentRetrievalService
-from app.services.slides import SlideIndex, slide_problems
+from app.services.slides import SlideIndex, render_pages, slide_problems
 from tests.helpers import auth, wait_for_run
 from tests.seed import pdf_bytes, seed_assessment, seed_document
 from tests.test_figure_reading import DOCKER, lecture, read_source
@@ -161,9 +161,12 @@ def test_the_exam_is_planned_from_every_word_and_written_and_checked_looking_at_
     assert all(text in planned for text in KUBERNETES)
     assert re.search(r"F\d+:p2 \[shows 1 picture\(s\) its words don't describe\]: The container lifecycle", planned)
 
-    # Each writer saw exactly its questions' slides, as images, with every word on them.
+    # Each writer saw every word of its questions' slides, and images of exactly those that show more than
+    # their words: Week 1's slides with pictures or almost no words, never a slide of words alone.
+    week1 = re.search(r"(F\d+):p2 \[shows", planned).group(1)
+    more = {f"{week1}:p{page}" for page in (1, 2, 4, 6, 7)}
     writers = ai.calls_for("generate_questions")
-    assert writers and all(shown(call) == planned_slides(call) for call in writers)
+    assert writers and all(shown(call) == [ref for ref in planned_slides(call) if ref in more] for call in writers)
     images = [part for call in writers for part in call["files"] if part["type"] == "input_image"]
     assert images and all(part["image_url"].startswith("data:image/jpeg;base64,") for part in images)
     assert all("THE SLIDES OF THESE QUESTIONS" in call["input"] for call in writers)
@@ -215,6 +218,31 @@ def test_a_slide_that_cant_be_shown_still_goes_by_its_words(api, supabase, db_a,
     assert exam["status"] == "ready"
     writers = ai.calls_for("generate_questions")
     assert all(call["files"] == [] and "Gradient descent updates parameters" in call["input"] for call in writers)
+
+
+def test_only_slides_that_show_more_than_their_words_are_rendered_and_small():
+    words = "Slide {n} teaches scheduling policy number {n} in detail for students in this course"
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer)
+    for number in range(1, 6):
+        pdf.drawString(40, 800, words.format(n=number))
+        if number == 2:  # a table, drawn with lines
+            for row in range(12):
+                pdf.line(40, 700 - 20 * row, 500, 700 - 20 * row)
+        pdf.showPage()
+    pdf.save()
+    doc = DocumentRecord.from_row({"id": "doc-1", "original_name": "Scheduling.pdf", "category": "course_material"})
+    pages = {n: {"words": words.format(n=n), "pictures": 0} for n in range(1, 6)}
+    pages[3]["pictures"] = 1
+    pages[4]["words"] += ": waiting time W = Σ wᵢ / n"
+    pages[5]["words"] = "Questions?"
+    index = SlideIndex.build([doc], {"doc-1": pages})
+    assert [page for page in range(1, 6) if index.shows_more("doc-1", page)] == [3, 4, 5]
+
+    images = render_pages(buffer.getvalue(), [1, 2, 3, 4, 5, 9], certain={3, 4, 5}, limit=12)
+    assert sorted(images) == [2, 3, 4, 5]  # the drawn table too; never the slide of words alone
+    assert max(Image.open(io.BytesIO(images[2])).size) == settings.slide_image_side
+    assert sorted(render_pages(buffer.getvalue(), [4, 2, 3], certain={3, 4}, limit=2)) == [2, 4]
 
 
 def test_a_plan_must_cite_real_slides_and_cover_the_whole_lecture():

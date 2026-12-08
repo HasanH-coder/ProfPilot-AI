@@ -17,7 +17,6 @@ halfway the finished questions are kept and generation can resume.
 """
 
 import asyncio
-import hashlib
 import json
 import logging
 import math
@@ -165,6 +164,11 @@ class GenerationContext:
     def slides(self) -> SlideIndex:
         """Every slide, under the ids the planner cites ('F1:p8')."""
         return SlideIndex.build(self.documents, self.pages)
+
+    @property
+    def framer(self) -> DataFramer:
+        """The assessment's data markers: the same in each of its requests, so their shared prompt is cached."""
+        return DataFramer(self.record.id)
 
     @property
     def knowledge_refs(self) -> set[str]:
@@ -821,7 +825,7 @@ class ExamPlanningService:
         question as soon as it is complete. `touched` returns the questions the professor changed or
         wrote meanwhile, by number: they are kept exactly as they are, and the repair plans around them.
         The order is mixed separately (see order()), so the caller can keep questions touched later."""
-        framer = DataFramer()
+        framer = ctx.framer
         base_input = await self._planning_input(ctx, framer)
         stream = PlanStream(on_progress) if on_progress else None
 
@@ -834,6 +838,7 @@ class ExamPlanningService:
             max_output_tokens=24_000,
             validate=lambda result: self.problems(result, ctx)[0],
             usage=self.usage,
+            cache_key=framer.cache_key("plan"),
             on_text=stream.feed if stream else None,
         )
         kept = await touched() if touched else {}
@@ -873,6 +878,7 @@ class ExamPlanningService:
                     max_output_tokens=24_000,
                     validate=lambda result: self.problems(result, ctx)[0],
                     usage=self.usage,
+                    cache_key=framer.cache_key("plan"),
                 )
                 kept = await touched() if touched else {}
                 if fits_kept(repaired, kept, plan):
@@ -902,7 +908,7 @@ class ExamPlanningService:
 
         Points aren't refitted to the total here: what the professor asked for wins, and a total that
         no longer matches shows on the plan page with the other targets."""
-        framer = DataFramer()
+        framer = ctx.framer
         base_input = await self._planning_input(ctx, framer)
         changed = await self.ai.parse(
             purpose="change_plan",
@@ -917,6 +923,7 @@ class ExamPlanningService:
             max_output_tokens=24_000,
             validate=lambda result: self.problems(result, ctx)[0],
             usage=self.usage,
+            cache_key=framer.cache_key("plan"),
         )
         # The professor's own questions stay with their slots unless the request moved them.
         before = {q.number: q for q in current.questions}
@@ -1067,20 +1074,12 @@ def with_job_context(instructions: str, sections: list[str]) -> str:
     )
 
 
-def cache_key(assessment_id: str, kind: str) -> str:
-    """The prompt_cache_key of an assessment's parallel requests of one kind: not its id, which stays here."""
-    return f"pp-{kind}-" + hashlib.sha256(assessment_id.encode()).hexdigest()[:24]
-
-
 class ExamGenerationService:
     def __init__(self, db: Database, ai: OpenAIService, usage: Usage) -> None:
         self.db = db
         self.ai = ai
         self.usage = usage
         self.store = ExamStore(db)
-        # One data-marker code for the whole job (still random, so a file can't forge it): its requests then
-        # share their instructions and exam context word for word, which OpenAI's prompt cache needs.
-        self.framer = DataFramer()
 
     # -- Full generation -----------------------------------------------------------
 
@@ -1232,7 +1231,7 @@ class ExamGenerationService:
         self, ctx: GenerationContext, plan: ExamPlan, batch: list[PlannedQuestion], written: list[str]
     ) -> tuple[list[tuple[int, QuestionContent]], list[Excerpt]]:
         """Writes planned questions without their answer keys: (number, question as stored) pairs."""
-        framer = self.framer
+        framer = ctx.framer
         retrieval = DocumentRetrievalService(self.db, self.ai, self.usage)
         refs = [ref for slot in batch for ref in slot.knowledge_refs]
         pages = [ref for slot in batch for ref in slot.source_pages]
@@ -1306,7 +1305,7 @@ class ExamGenerationService:
             schema=DraftBatch,
             effort=batch_effort(batch),
             max_output_tokens=48_000,
-            cache_key=cache_key(ctx.record.id, "questions"),
+            cache_key=framer.cache_key("questions"),
             validate=check,
             usage=self.usage,
         )
@@ -1356,7 +1355,7 @@ class ExamGenerationService:
         *,
         source_label: str = "A",
     ) -> list[tuple[dict[str, Any], QuestionContent]]:
-        framer = self.framer
+        framer = ctx.framer
         source_version = full.version_by_label(source_label) or full.primary_version
         numbers = {q["id"]: n for n, q in enumerate(full.version_questions(source_version["id"]), start=1)}
         sources = {numbers.get(q["id"], i + 1): q for i, q in enumerate(group)}
@@ -1387,7 +1386,7 @@ class ExamGenerationService:
             schema=VariantDraftBatch,
             effort="medium",
             max_output_tokens=40_000,
-            cache_key=cache_key(ctx.record.id, "variants"),
+            cache_key=framer.cache_key("variants"),
             validate=lambda batch: (
                 variant_problems(batch, sources)
                 + ctx.formula_problems(
@@ -1442,7 +1441,7 @@ class ExamGenerationService:
             slot_points = points if points and points > 0 else _POINTS[slot_type]
         # The suggested topic only when the professor named none (their request may imply one).
         topic = topic or (None if instructions else suggestion["topic"])
-        framer = DataFramer()
+        framer = ctx.framer
         retrieval = DocumentRetrievalService(self.db, self.ai, self.usage)
         query = " ".join(part for part in [topic or "", instructions or ""] if part) or ctx.enhanced_prompt[:800]
         covered = [concept for q in existing for concept in (q.get("concepts") or [])]
@@ -1488,6 +1487,7 @@ class ExamGenerationService:
                 ]
             ),
             schema=QuestionBatch,
+            cache_key=framer.cache_key("single"),
             effort=question_effort(slot_type, slot_difficulty),
             max_output_tokens=24_000,
             validate=lambda batch: (

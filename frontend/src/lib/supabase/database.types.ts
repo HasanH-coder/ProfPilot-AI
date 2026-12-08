@@ -666,6 +666,7 @@ export type Database = {
           explanation: string | null;
           figure_document_id: string | null;
           id: string;
+          intended_answer: string | null;
           learning_objectives: string[];
           needs_solution_review: boolean;
           points: number;
@@ -696,6 +697,7 @@ export type Database = {
           explanation?: string | null;
           figure_document_id?: string | null;
           id?: string;
+          intended_answer?: string | null;
           learning_objectives?: string[];
           needs_solution_review?: boolean;
           points: number;
@@ -726,6 +728,7 @@ export type Database = {
           explanation?: string | null;
           figure_document_id?: string | null;
           id?: string;
+          intended_answer?: string | null;
           learning_objectives?: string[];
           needs_solution_review?: boolean;
           points?: number;

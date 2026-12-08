@@ -1,9 +1,11 @@
 """The quality and cost upgrades: fair choice order, item-writing flaws found in code, blind checks of
-multiple-choice keys, one data marker per job (so prompts can be cached), token and cost accounting, and
+multiple-choice keys, one data marker per assessment (so prompts can be cached), token and cost accounting, and
 parallel batches that don't throw away each other's work."""
 
 import asyncio
+import hashlib
 import random
+import re
 import time
 from collections import Counter
 from types import SimpleNamespace
@@ -12,15 +14,19 @@ import pytest
 
 from app.ai.openai_service import OpenAIService, Usage, gather_limited
 from app.ai.pricing import estimate_cost
+from app.ai.prompts import DataFramer
 from app.domain.item_flaws import arrange_choices, mcq_flaws, position_counts
 from app.schemas.ai import AnswerKeyBatch, ChoiceOut, QuestionContent, QuestionKey, VariantBatch, VersionVariant
 from app.services.answer_keys import internal_text_problems
 from app.services.exam_generation import keep_last_copies, variant_problems
 from app.services.key_check import KEY_DISPUTE
-from tests.fakes import blind_solver
+from tests.fakes import blind_solver, shown_questions
 from tests.helpers import auth, wait_for_run
-from tests.model import make_content
-from tests.test_revisions import ready_exam, version_a
+from tests.model import make_content, well_behaved_batch
+from tests.seed import seed_assessment, seed_course
+from tests.test_question_integrity import review
+from tests.test_revisions import ready_exam, run, version_a
+from tests.test_workflow import A_SETTINGS
 
 
 def mcq(prompt: str, choices: list[str], correct: str | None = None) -> QuestionContent:
@@ -243,6 +249,67 @@ def test_a_doubt_the_second_solve_settles_leaves_the_key_as_it_is(api, supabase,
     assert not any(KEY_DISPUTE in (q.get("explanation") or "") for q in keyed)
 
 
+def _writer_meaning_a(call):
+    """The question writer, meaning its choice A (before the choices are put in a fair order) as correct."""
+    batch = well_behaved_batch(call)
+    for draft in batch.questions:
+        draft.intended_choice = "a " if draft.type == "mcq" else None  # tidied, like any id it gives
+    return batch
+
+
+def test_a_key_its_writer_meant_otherwise_is_solved_again_and_noted_when_that_solve_agrees(api, supabase, db_a, ai):
+    ai.on("generate_questions", _writer_meaning_a)
+    exam = ready_exam(api, supabase, db_a, keys=False, number_of_versions=1)
+    mcqs = [q for q in version_a(exam) if q["type"] == "mcq"]
+    meant = {q["prompt"]: next(c["text"] for c in q["choices"] if c["text"].startswith("Option A ")) for q in mcqs}
+    # Kept as the choice's text, wherever the choice landed, and never shown.
+    stored = run(db_a.select("exam_questions", filters=[("exam_id", "eq", exam["id"])]))
+    assert {row["prompt"]: row["intended_answer"] for row in stored if row["type"] == "mcq"} == meant
+    assert not any("intended" in field.lower() for q in exam["questions"] for field in q)
+
+    # The first solve agrees with the key (B); a second, strong solve agrees with the writer.
+    pick_b, pick_meant = _choice_text(exam, 1), lambda prompt: next(t for p, t in meant.items() if p in prompt)
+    ai.on("check_answer_keys", lambda call: blind_solver(pick_meant if call["model"] == "gpt-6.1-sol" else pick_b)(call))
+    _write_keys(api, exam)
+    doubted = {q["prompt"] for q in mcqs if q["choices"][1]["text"] != meant[q["prompt"]]}
+    again = [prompt for call in ai.calls_for("check_answer_keys") if call["model"] == "gpt-6.1-sol"
+             for _, prompt, _ in shown_questions(call["input"])]  # fmt: skip
+    assert doubted and sorted(next(p for p in meant if p in prompt) for prompt in again) == sorted(doubted)
+    keyed = {q["prompt"]: q for q in api.get(f"/api/exams/{exam['id']}", headers=auth()).json()["questions"]}
+    for prompt in meant:
+        note = keyed[prompt].get("explanation") or ""
+        assert (KEY_DISPUTE in note) == (prompt in doubted)
+        assert prompt not in doubted or "the question's writer and a second solve, without seeing this key" in note
+
+
+def test_the_professors_rewording_drops_the_writers_intended_answer(api, supabase, db_a, ai):
+    ai.on("generate_questions", _writer_meaning_a)
+    exam = ready_exam(api, supabase, db_a, keys=False, number_of_versions=1)
+    question = next(q for q in version_a(exam) if q["type"] == "mcq")
+    edited = api.patch(f"/api/questions/{question['id']}", json={"prompt": "A reworded stem?"}, headers=auth())
+    assert edited.status_code == 200, edited.text
+    row = run(db_a.select("exam_questions", filters=[("id", "eq", question["id"])]))[0]
+    assert row["intended_answer"] is None
+
+
+def test_the_reviewer_judges_a_question_close_in_meaning_to_one_of_a_previous_exam(api, supabase, db_a, ai):
+    course = run(seed_course(db_a))
+    exam = ready_exam(api, supabase, db_a, **{**A_SETTINGS, "course_id": course["id"]})
+    copied = version_a(exam)[0]["prompt"]
+    other = run(seed_assessment(db_a, course_id=course["id"]))
+    earlier = run(db_a.insert("rated_exams", {"course_id": course["id"], "origin": "generated", "exam_project_id": other["id"],
+                                              "title": "Midterm 2025"}))[0]  # fmt: skip
+    run(db_a.insert("rated_questions", [
+        {"rated_exam_id": earlier["id"], "position": 1, "label": "3", "prompt": copied + " Explain briefly."},
+        {"rated_exam_id": earlier["id"], "position": 2, "label": "4", "prompt": "Name the river that flows through Paris."},
+    ]))  # fmt: skip
+    review(api, exam["id"])
+    judged = ai.calls_for("review_exam")[-1]["input"].split("POSSIBLY THE SAME QUESTION", 1)[1]
+    # The copy, as data, and nothing of an unrelated question or of this assessment's own exam in the rated list.
+    assert 'Q1 and question 3 of "Midterm 2025"' in judged and judged.count("| previous_question |") == 1
+    assert "river" not in judged
+
+
 def test_a_check_that_cannot_run_never_stops_the_keys(api, supabase, db_a, ai):
     exam = ready_exam(api, supabase, db_a, keys=False, number_of_versions=1)
     # No check scripted: the fake service is unavailable for it, like a busy AI.
@@ -439,3 +506,24 @@ def test_choices_that_give_reasons_are_still_shuffled():
     ]
     orders = {tuple(c.text for c in arrange_choices(mcq("How?", texts), random.Random(s)).choices) for s in range(10)}
     assert len(orders) > 1
+
+
+def test_data_markers_are_shared_per_assessment_and_stay_secret():
+    marker = DataFramer("assessment-1")
+    assert marker.code == DataFramer("assessment-1").code != DataFramer("assessment-2").code
+    # Derived from a server secret, so knowing the assessment's id isn't enough to forge it.
+    assert marker.code not in hashlib.sha256(b"assessment-1").hexdigest()
+    assert DataFramer().code != DataFramer().code
+    assert marker.cache_key("plan") == f"pp-plan-{marker.code}"
+
+
+def test_every_request_about_an_assessment_uses_its_one_marker(api, supabase, db_a, ai):
+    ready_exam(api, supabase, db_a, keys=True, number_of_versions=1)
+    purposes = ("interpret_assessment", "plan_exam", "generate_questions", "write_answer_keys")
+    codes = {
+        code
+        for purpose in purposes
+        for call in ai.calls_for(purpose)
+        for code in re.findall(r"<<<DATA ([0-9a-f]+) \|", call["instructions"] + call["input"])
+    }
+    assert all(ai.calls_for(purpose) for purpose in purposes) and len(codes) == 1

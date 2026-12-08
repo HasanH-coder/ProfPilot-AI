@@ -282,7 +282,8 @@ def make_content(
 
 
 def make_draft(content: QuestionContent) -> QuestionDraft:
-    """A question as the plan's writer returns it: without its answer key."""
+    """A question as the plan's writer returns it: without its answer key (and without the choice it meant
+    as correct, which tests that need one set)."""
     return QuestionDraft(
         type=content.type,
         difficulty=content.difficulty,
@@ -296,6 +297,7 @@ def make_draft(content: QuestionContent) -> QuestionDraft:
         source_excerpt_ids=content.source_excerpt_ids,
         estimated_minutes=content.estimated_minutes,
         figure_document_id=content.figure_document_id,
+        intended_choice=None,
     )
 
 

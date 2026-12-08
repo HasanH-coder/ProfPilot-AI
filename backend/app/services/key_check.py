@@ -8,9 +8,10 @@ the solver's own position preferences don't line up with the writer's).
 
 - The first solve uses the light model, at the same time as the key is written, so it adds no waiting and little
   cost.
-- When it disagrees with the key, the reasoning model solves the question again, blind. The key stands when that
-  solve agrees with it.
-- When both solves reject the key, the key is still saved (the professor decides), with a visible note that
+- The question's writer recorded the choice it meant as correct (it never saw the key either, which was written
+  later). When the first solve or the writer disagrees with the key, the reasoning model solves the question
+  again, blind. The key stands when that solve agrees with it.
+- When that solve rejects the key too, the key is still saved (the professor decides), with a visible note that
   starts with KEY_DISPUTE; the readiness screen counts these.
 
 A check that fails (the AI is busy, its reply is unusable) never stops a key from being written: the key is
@@ -161,12 +162,25 @@ class KeyChecker:
         keys: Sequence[str],
         first: dict[int, Solve],
         *,
+        intended: Sequence[str | None] = (),
         context: str = "",
         files: Sequence[dict[str, Any]] = (),
     ) -> dict[int, str]:
-        """The notes for keys two blind solves reject (by index in `rows`). `first`: the first, cheap solve.
-        A key the first solve agrees with, or that wasn't checked, gets none."""
-        doubtful = [index for index, solve in first.items() if solve.choice != keys[index]]
+        """The notes for keys a second blind solve rejects (by index in `rows`), solved again only when doubted:
+        when the first, cheap solve (`first`) or the question's writer (`intended`: the choice it meant as
+        correct, if known) chose another choice. A key nobody doubted, or that wasn't checked, gets none."""
+        doubts = {
+            index: [
+                (who, choice)
+                for who, choice in (
+                    ("the question's writer", intended[index] if index < len(intended) else None),
+                    ("a first solve", first[index].choice if index in first else None),
+                )
+                if choice and choice != keys[index]
+            ]
+            for index in range(len(rows))
+        }
+        doubtful = [index for index, against in doubts.items() if against]
         if not doubtful:
             return {}
         second = await self.solve(
@@ -183,10 +197,11 @@ class KeyChecker:
             if again is None:
                 continue
             if again.choice != keys[index]:
-                others = sorted({first[index].choice, again.choice})
+                against = [*doubts[index], ("a second solve", again.choice)]
                 notes[index] = (
-                    f"{KEY_DISPUTE} two separate solves, made without seeing this key, chose "
-                    f"{' and '.join(others)}, not {keys[index]}. Check which choice is correct."
+                    f"{KEY_DISPUTE} {' and '.join(who for who, _ in against)}, without seeing this key, chose "
+                    f"{' and '.join(sorted({choice for _, choice in against}))}, not {keys[index]}. "
+                    "Check which choice is correct."
                 )
             elif again.ambiguous:
                 notes[index] = f"{KEY_DISPUTE} more than one choice may be defensible. Check the choices."
