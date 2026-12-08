@@ -4,7 +4,7 @@ ProfPilot AI is a personalized, multi-agent AI workspace for university professo
 
 The planned system brings together specialized agents for assessment generation, lecture and slide creation, course knowledge, email, planning, literature review, and research writing. A central orchestrator will coordinate them, with long-term memory that adapts to each professor.
 
-> **Status:** the **Assessment Agent** is in place. A professor sets up an assessment (by hand, or by voice or text with **Set up with AI**), uploads course material and previous exams, and ProfPilot reads them, plans the exam for approval, writes it (all at once, or question by question with the professor), checks it, and exports the student paper and answer key as PDFs. The other agents are future work. See [Current status](#current-status).
+> **Status.** The workspace includes the Assessment Agent and the PowerPoint Generator. Professors can prepare assessments, generate lecture decks from course materials, edit slides in the studio, and export editable PowerPoint files. See [Assessment Agent](docs/assessment-agent.md) and [PowerPoint Agent](docs/powerpoint-agent.md).
 
 ## Architecture
 
@@ -28,7 +28,7 @@ ProfPilot-AI/
 │           ├── documents/    File rules and upload/remove actions
 │           ├── api/          Calls to the FastAPI backend with the professor's access token
 │           └── realtime/     The WebRTC voice call with OpenAI Realtime
-├── backend/                  FastAPI service: the Assessment Agent
+├── backend/                  FastAPI service: Assessment and PowerPoint agents
 │   ├── app/
 │   │   ├── main.py           Creates the app, configures CORS and errors, registers routes
 │   │   ├── api/              HTTP routes
@@ -58,6 +58,7 @@ Browser ──(publishable key, session)─────────────�
    └──(WebRTC, short-lived client secret)──────────────▶ OpenAI Realtime
 ```
 
+- [PowerPoint Agent](docs/powerpoint-agent.md) documents the studio, editable export, deployment, API and checks.
 - [docs/assessment-agent.md](docs/assessment-agent.md): the AI workflow end to end, the models, voice, security, the API and how it is tested
 - [docs/assessment-setup.md](docs/assessment-setup.md): the assessment setup flow, drafts, uploaded files and the private bucket, and how to test it
 - [docs/course-sources.md](docs/course-sources.md): reusable course materials, selection, RLS, and assessment integration
@@ -191,7 +192,7 @@ Real `.env` files are ignored by git; never commit secrets or API keys.
 **Not started**
 
 - Password reset and profile editing
-- The other AI agents (lectures and slides, course knowledge, email, planning, research) and the orchestrator
+- The independent course knowledge, email, planning and research agents, and the central orchestrator
 
 ## Future work
 
