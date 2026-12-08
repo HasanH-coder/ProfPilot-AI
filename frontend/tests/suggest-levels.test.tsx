@@ -108,7 +108,7 @@ test("a professor's own choice on one question is kept when they accept the rest
   );
 });
 
-test("accepting all keeps the choice counts the professor typed", async () => {
+test("rating a multiple-choice question has no option inputs and leaves its saved counts untouched", async () => {
   const choice = (id: string) => ({ id, text: null, correct: null, error: null });
   const mcq = question("q2", "2", {
     questionType: "mcq",
@@ -116,17 +116,18 @@ test("accepting all keeps the choice counts the professor typed", async () => {
     basis: "predicted",
     predictedDifficulty: "hard",
     choices: [choice("A"), choice("B")],
+    choiceCounts: { A: 30, B: 10 },
   });
   vi.mocked(apiRequest).mockResolvedValueOnce(suggested);
   await render(<RatingEditor exam={{ ...suggested, questions: [mcq] }} onSaved={vi.fn()} />);
 
-  await page.getByRole("spinbutton", { name: "Students who picked choice A of question 2" }).fill("30");
+  await expect.element(page.getByRole("spinbutton", { name: /students who picked choice/i })).not.toBeInTheDocument();
   await page.getByRole("button", { name: "Accept all 1 suggestion" }).click();
   await page.getByRole("button", { name: "Save 1 rating" }).click();
 
   expect(apiRequest).toHaveBeenCalledWith("/api/rated-exams/exam-1/ratings", {
     method: "PUT",
-    body: { ratings: [{ questionId: "q2", percentCorrect: null, difficulty: "hard", choiceCounts: { A: 30 } }] },
+    body: { ratings: [{ questionId: "q2", percentCorrect: null, difficulty: "hard" }] },
   });
 });
 

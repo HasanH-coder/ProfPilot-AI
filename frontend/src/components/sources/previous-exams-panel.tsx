@@ -16,6 +16,7 @@ import type { RatedExam } from "@/lib/rated-exams/types";
 import { findCourseSource, recordCourseSource, removeCourseSource } from "@/lib/sources/actions";
 import type { CourseSource, SourceStatus } from "@/lib/sources/types";
 import { createClient } from "@/lib/supabase/client";
+import { cn } from "@/lib/utils";
 
 type StatusReply = { status: SourceStatus; error: string | null; pageCount: number | null; title: string | null };
 
@@ -180,12 +181,16 @@ export function PreviousExamsPanel({ courseId, courseCode, professorId, initialF
   const examOf = (file: CourseSource) => exams?.find((exam) => exam.documentId === file.id);
   const generated = (exams ?? []).filter((exam) => exam.origin === "generated");
   const titleId = `previous-exams-${courseId}`;
+  const hasOpenExam = exams?.some((exam) => exam.id === openId);
 
   const toggle = (id: string) => setOpenId((current) => (current === id ? null : id));
 
   return (
     // The Home page links here (#course-<id>).
-    <section id={`course-${courseId}`} className="scroll-mt-24 overflow-hidden rounded-2xl border bg-card shadow-sm">
+    <section
+      id={`course-${courseId}`}
+      className={cn("min-w-0 scroll-mt-24 overflow-hidden rounded-2xl border bg-card shadow-sm", hasOpenExam && "lg:col-span-full")}
+    >
       <div className="border-b bg-gradient-to-br from-primary/[0.08] via-card to-card px-5 py-4">
         <h3 id={titleId} className="font-heading text-lg font-semibold">{courseCode}</h3>
         <p className="text-xs text-muted-foreground">
@@ -213,7 +218,7 @@ export function PreviousExamsPanel({ courseId, courseCode, professorId, initialF
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     <FileTypeIcon name={file.name} />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium" title={file.name}>{exam?.title ?? file.title ?? file.name}</p>
+                      <p className={cn("truncate font-medium", open ? "text-base font-semibold" : "text-sm")} title={file.name}>{exam?.title ?? file.title ?? file.name}</p>
                       <p className="truncate text-xs text-muted-foreground">
                         {file.name}{file.size !== null ? ` · ${formatFileSize(file.size)}` : ""}
                       </p>
@@ -252,7 +257,7 @@ export function PreviousExamsPanel({ courseId, courseCode, professorId, initialF
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     <Sparkles className="size-5 shrink-0 text-primary" aria-hidden="true" />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium" title={exam.title}>{exam.title}</p>
+                      <p className={cn("truncate font-medium", open ? "text-base font-semibold" : "text-sm")} title={exam.title}>{exam.title}</p>
                       <p className="text-xs text-muted-foreground">
                         {exam.ratedCount > 0
                           ? `${exam.ratedCount} of ${exam.questions.length} questions have your results or your confirmed level.`

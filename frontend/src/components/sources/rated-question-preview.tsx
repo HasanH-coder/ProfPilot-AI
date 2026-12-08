@@ -1,6 +1,6 @@
 "use client";
 
-import { Expand, FileText } from "lucide-react";
+import { Eye, FileText } from "lucide-react";
 
 import { marks, TYPE_LABELS } from "@/components/exam/labels";
 import { QuestionText } from "@/components/exam/question-text";
@@ -25,8 +25,7 @@ function questionParts(prompt: string) {
   return { stem: prompt, choices: [] };
 }
 
-function PreviewText({ question }: { question: RatedQuestion }) {
-  const { stem, choices } = question.questionType === "mcq" ? questionParts(question.prompt) : { stem: question.prompt, choices: [] };
+function PreviewText({ stem, choices }: ReturnType<typeof questionParts>) {
   return (
     <div className="min-h-0 overflow-y-auto overscroll-contain px-5 py-5 sm:px-7 sm:py-6">
       <QuestionText text={stem} className="text-base font-medium sm:text-lg" />
@@ -47,6 +46,7 @@ function PreviewText({ question }: { question: RatedQuestion }) {
 export function RatedQuestionPreview({ question }: { question: RatedQuestion }) {
   const title = `Question ${question.label.replace(/^q(?=\d)/i, "")}`;
   const type = question.questionType;
+  const { stem, choices } = type === "mcq" ? questionParts(question.prompt) : { stem: question.prompt, choices: [] };
   const metadata = [
     type && (TYPE_LABELS[type as keyof typeof TYPE_LABELS] ?? type.replaceAll("_", " ")),
     question.marks !== null && marks(question.marks),
@@ -57,13 +57,16 @@ export function RatedQuestionPreview({ question }: { question: RatedQuestion }) 
     <Dialog>
       <DialogTrigger
         aria-label={`Preview ${title.toLowerCase()}`}
-        className="group flex min-w-0 cursor-pointer items-start gap-2 rounded-md text-left outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        className="group grid min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
       >
-        <span className="min-w-0">
-          <span className="block text-xs font-medium text-muted-foreground">{title}{metadata && ` · ${metadata}`}</span>
-          <span className="mt-1 line-clamp-3 text-sm whitespace-pre-line">{question.prompt}</span>
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 pt-1">
+          <span className="text-sm font-semibold sm:text-base">{title}</span>
+          {metadata && <span className="text-xs break-words text-muted-foreground">{metadata}</span>}
         </span>
-        <Expand aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground group-hover:text-primary" />
+        <span className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-primary/30 px-2.5 text-xs font-medium text-primary transition-colors group-hover:bg-primary/5">
+          <Eye aria-hidden="true" className="size-3.5" /> Preview
+        </span>
+        <span className="col-span-full line-clamp-3 text-sm leading-relaxed font-medium break-words whitespace-pre-line sm:text-base">{stem}</span>
       </DialogTrigger>
       <DialogContent
         className="workspace-theme max-h-[85svh] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 shadow-xl sm:max-w-2xl"
@@ -76,7 +79,7 @@ export function RatedQuestionPreview({ question }: { question: RatedQuestion }) 
             {metadata && <DialogDescription className="break-words">{metadata}</DialogDescription>}
           </div>
         </div>
-        <PreviewText question={question} />
+        <PreviewText stem={stem} choices={choices} />
         <div className="flex justify-end border-t px-5 py-3 sm:px-7">
           <DialogClose render={<Button variant="outline" />}>Done</DialogClose>
         </div>
