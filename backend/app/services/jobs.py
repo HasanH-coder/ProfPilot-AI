@@ -45,6 +45,10 @@ EXAM_INTERRUPTED_MESSAGE = (
 # An exam changed this recently may still be getting its job (one is created just before its job starts).
 SETTLE_GRACE = timedelta(minutes=1)
 
+# What a running job has written so far, for a job that shows its answer while writing it (the improved
+# prompt): kept by this process, like the job itself, and dropped once the job ends.
+_drafts: dict[str, str] = {}
+
 
 def now_iso() -> str:
     return datetime.now(UTC).isoformat()
@@ -152,6 +156,7 @@ def public_run(run: dict[str, Any]) -> dict[str, Any]:
         "errorMessage": error,
         "startedAt": run.get("started_at"),
         "finishedAt": run.get("finished_at"),
+        "draft": _drafts.get(run["id"]) if status == "running" else None,
     }
 
 
@@ -165,6 +170,10 @@ class RunContext:
 
     async def stage(self, name: str) -> None:
         await self._update({"stage": name, "heartbeat_at": now_iso()})
+
+    def show_draft(self, text: str) -> None:
+        """What the job has written so far, shown with its progress while it runs."""
+        _drafts[self.run_id] = text
 
     async def heartbeat(self) -> None:
         await self._update(
@@ -311,6 +320,13 @@ class JobRunner:
             )
 
     async def _run(self, context: RunContext, work: Work, kind: str) -> None:
+        try:
+            await self._execute(context, work, kind)
+        finally:
+            # Only once the run is recorded as finished: until then the page still shows it as running.
+            _drafts.pop(context.run_id, None)
+
+    async def _execute(self, context: RunContext, work: Work, kind: str) -> None:
         beat = asyncio.create_task(self._beat(context))
         try:
             await work(context)

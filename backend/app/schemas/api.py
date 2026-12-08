@@ -22,6 +22,8 @@ class RunOut(ApiModel):
     error_message: str | None
     started_at: str | None
     finished_at: str | None
+    # What the job has written so far, while it runs (the improved prompt, as it is written).
+    draft: str | None = None
 
 
 class StartedRunOut(ApiModel):
