@@ -61,10 +61,9 @@ class Settings(BaseSettings):
     max_files_read_at_once: int = 2
 
     # --- Slides (see app/services/slides.py) ----------------------------------
-    # A lecture's slides are shown to the AI as images as it writes the exam: rendered at
-    # 144 dpi (2×), at most this many pixels a side.
-    page_render_scale: float = 2.0
-    page_image_side: int = 2048
+    # The slides that show more than their words are shown to the AI as images as it writes the exam,
+    # rendered this many pixels on their longer side (a dense table stays legible; about 1,100 tokens each).
+    slide_image_side: int = 1280
 
     # Question-writing calls one exam runs at once. More calls write fewer questions each, so the exam is
     # ready sooner (each call re-reads the shared context, so it costs a little more). Lower it when many

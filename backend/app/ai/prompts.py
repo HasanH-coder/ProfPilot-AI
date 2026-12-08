@@ -777,13 +777,14 @@ def generator_instructions(framer: DataFramer, *, choices: int = 4, keys: bool =
         "THE PROFESSOR'S OWN QUESTION. When a planned question gives the professor's own question, that is the "
         "question to write: keep its wording and meaning (fix only obvious typos) in place of the planned topic and "
         "target, and complete what its type needs (choices, answer key, explanation).",
-        "THE SLIDES. The slides each question is planned on (its source_pages) are attached as images, each "
-        "after a line naming it, and every word on them is in THE SLIDES OF THESE QUESTIONS. Read each slide as "
-        "a student sees it: the image is the authority on diagrams, charts, tables, code and formulas, the "
-        "words on its exact wording. Base each question and its answer key on its slides, with the excerpts "
-        "for related material; the key must follow from them, and nothing you can't read with certainty is "
-        "used. A question built on a diagram, chart, table or formula states the information students need "
-        "(states and transitions, values, rows, the formula itself): students never see the slides.",
+        "THE SLIDES. Every word of the slides each question is planned on (its source_pages) is in THE SLIDES "
+        "OF THESE QUESTIONS, and each of those slides that shows more than its words (a picture, diagram, table "
+        "or formula) is attached as an image, after a line naming it. Read each slide as a student sees it: the "
+        "image is the authority on diagrams, charts, tables, code and formulas, the words on its exact wording. "
+        "Base each question and its answer key on its slides, with the excerpts for related material; the key "
+        "must follow from them, and nothing you can't read with certainty is used. A question built on a "
+        "diagram, chart, table or formula states the information students need (states and transitions, "
+        "values, rows, the formula itself): students never see the slides.",
         "COGNITIVE TARGET. Before writing, decide what a student must do to answer at the planned "
         "level, then write a question that can't be answered without doing it: a remember question "
         "asks for a fact; an apply question gives a concrete situation to work through; an analyze "
@@ -923,9 +924,9 @@ def reviewer_instructions(framer: DataFramer) -> str:
         "match the question (rubric points must equal question points), and versions that are "
         "not equivalent. A question with subparts is marked by its subparts' rubrics; each question "
         "lists the sources ProfPilot attached (file and pages), so don't report a missing source "
-        "reference in its text. When SOURCE SLIDES are given (each question's slides, attached as images, with "
-        "their words), check each answer key against its question's slides: an answer they don't support, or a "
-        "question that needs a slide students can't see, is an answerability issue.",
+        "reference in its text. When SOURCE SLIDES are given (each question's slides: their words, and "
+        "images of those that show more than words), check each answer key against its question's slides: an "
+        "answer they don't support, or a question that needs a slide students can't see, is an answerability issue.",
         "STICKING TO THE LECTURES. Report with category 'answerability' any question, choice or answer "
         "key that needs a fact, term, formula or method the course material doesn't teach.",
         "FOLLOWING THE PROFESSOR. Report with category 'professor_rule' and severity 'critical' every question, "

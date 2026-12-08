@@ -8,14 +8,16 @@ When an exam is written, each request carries what it needs, as a PDF goes with 
 assistant:
 - the planner gets every word of every slide of the assessment's lectures, under short ids ('F1:p8'),
   and names the slides each question is built on (checked here: slide_problems);
-- each question writer gets its questions' slides as images, rendered from the PDF there and then,
-  with their words, so it sees the diagrams, tables and formulas exactly as drawn;
+- each question writer gets its questions' slides: their words, and an image (rendered from the PDF
+  there and then) of each slide that shows more than its words, so it sees the diagrams, tables and
+  formulas exactly as drawn;
 - the reviewer gets the same slides, to check every answer key against them.
 """
 
 import asyncio
 import io
 import logging
+import re
 import threading
 from collections import Counter
 from collections.abc import Iterable
@@ -36,9 +38,15 @@ _CONTENT_WORDS = 12
 # Every word of every slide goes to the planner, up to this many characters in all; beyond it, each
 # slide's words are shortened evenly and the planner is told.
 _ALL_WORDS_CHARS = 320_000
-# Slide images shown with one writing or review request (each costs about 1,500 tokens).
+# Slide images shown with one writing or review request (each costs about 1,100 tokens).
 WRITER_IMAGES = 12
 REVIEW_IMAGES = 16
+# Text a slide's extracted words can't be trusted with (superscripts and fractions are lost): Greek
+# letters, superscripts and subscripts, mathematical operators and letters.
+_MATH = re.compile("[±²³¹×÷Ͱ-Ͽ⁰-₟∀-⋿⨀-⫿\U0001d400-\U0001d7ff]")
+# A page that draws this many more shapes and images than a lecture's plain pages (its template)
+# shows a diagram, a table or a typeset formula.
+_DRAWN_MARGIN = 8
 # PDFium isn't thread-safe: one document at a time, although the requests that use them run concurrently.
 _PDFIUM = threading.Lock()
 
@@ -171,6 +179,12 @@ class SlideIndex:
     def words(self, document_id: str, page: int) -> str:
         return (self.pages.get(document_id, {}).get(page) or {}).get("words") or ""
 
+    def shows_more(self, document_id: str, page: int) -> bool:
+        """Whether a slide surely shows more than its words: pictures, a formula, or almost no words."""
+        slide = self.pages.get(document_id, {}).get(page) or {}
+        words = slide.get("words") or ""
+        return bool(slide.get("pictures") or len(words.split()) < _CONTENT_WORDS or _MATH.search(words))
+
     def content_pages(self, doc: DocumentRecord) -> list[int]:
         return [page for page, slide in sorted(self.pages[doc.id].items()) if len(slide["words"].split()) >= _CONTENT_WORDS]
 
@@ -227,8 +241,9 @@ def render_slides(refs: Iterable[str], index: SlideIndex, framer: DataFramer) ->
         blocks.append(framer.block("slide", f'{ref} | "{doc.original_name}", page {page}', words))
     if not blocks:
         return ""
-    return "THE SLIDES OF THESE QUESTIONS (every word of each slide; its image is attached under the same id)\n" + "\n\n".join(
-        blocks
+    return (
+        "THE SLIDES OF THESE QUESTIONS (every word of each slide; a slide that shows more than its words, such as "
+        "a diagram, table or formula, also has its image attached under the same id)\n" + "\n\n".join(blocks)
     )
 
 
@@ -290,57 +305,62 @@ def slide_problems(planned: Iterable[Any], index: SlideIndex) -> tuple[list[str]
 # -----------------------------------------------------------------------------
 
 
-def render_pages(data: bytes, numbers: list[int]) -> dict[int, bytes]:
-    """These pages (1-based) as JPEG images, at PAGE_RENDER_SCALE; pages the file doesn't have are left out."""
+def render_pages(data: bytes, numbers: list[int], *, certain: set[int], limit: int) -> dict[int, bytes]:
+    """The first `limit` of these pages (1-based) that show more than their words, as JPEG images
+    SLIDE_IMAGE_SIDE pixels on their longer side: those `certain` to, and those that draw more shapes
+    and images than the file's plain pages. Pages the file doesn't have are left out."""
     import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_c
 
+    drawing = (pdfium_c.FPDF_PAGEOBJ_PATH, pdfium_c.FPDF_PAGEOBJ_IMAGE)
     pictures = {}
     with _PDFIUM:
         document = pdfium.PdfDocument(data)
         try:
+            drawn = [sum(item.type in drawing for item in page.get_objects(max_depth=3)) for page in document]
+            plain = sorted(drawn)[len(drawn) // 4] if drawn else 0
             for number in numbers:
-                if not 1 <= number <= len(document):
-                    continue
-                page = document[number - 1]
-                try:
-                    pictures[number] = page.render(scale=settings.page_render_scale).to_pil()
-                finally:
-                    page.close()
+                if len(pictures) == limit:
+                    break
+                if 1 <= number <= len(document) and (number in certain or drawn[number - 1] > plain + _DRAWN_MARGIN):
+                    page = document[number - 1]
+                    pictures[number] = page.render(scale=settings.slide_image_side / max(page.get_size())).to_pil()
         finally:
             document.close()
     return {number: _jpeg(picture) for number, picture in pictures.items()}
 
 
 def _jpeg(image: Any) -> bytes:
-    image = image.convert("RGB")
-    image.thumbnail((settings.page_image_side, settings.page_image_side))
     buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=88)
+    image.convert("RGB").save(buffer, format="JPEG", quality=88)
     return buffer.getvalue()
 
 
 async def slide_images(
     db: Database, index: SlideIndex, refs: Iterable[str], *, limit: int, files: dict[str, "asyncio.Future[bytes]"]
 ) -> list[tuple[str, bytes]]:
-    """These slides as images (the first `limit` of them), rendered from the stored PDFs. `files` keeps
-    each PDF downloaded once per exam. A slide that can't be shown is left out: its words still go."""
-    chosen = [ref for ref in dict.fromkeys(refs) if ref in index.refs][:limit]
+    """The first `limit` of these slides that show more than their words, as images rendered from the
+    stored PDFs (the others go by their words alone). `files` keeps each PDF downloaded once per exam.
+    A slide that can't be shown is left out: its words still go."""
+    chosen = [ref for ref in dict.fromkeys(refs) if ref in index.refs]
     wanted: dict[str, tuple[DocumentRecord, list[tuple[str, int]]]] = {}
     for ref in chosen:
         doc, page = index.refs[ref]
         wanted.setdefault(doc.id, (doc, []))[1].append((ref, page))
     images: dict[str, bytes] = {}
     for doc, items in wanted.values():
+        pages = [page for _, page in items]
+        certain = {page for page in pages if index.shows_more(doc.id, page)}
         try:
             download = files.get(doc.id)
             if download is None:
                 download = files[doc.id] = asyncio.ensure_future(db.download(BUCKET, doc.storage_path))
-            rendered = await asyncio.to_thread(render_pages, await download, [page for _, page in items])
+            rendered = await asyncio.to_thread(render_pages, await download, pages, certain=certain, limit=limit)
         except Exception as error:
             logger.warning("The slides of %s couldn't be shown: %s", doc.id, type(error).__name__)
             continue
         images.update({ref: rendered[page] for ref, page in items if page in rendered})
-    return [(ref, images[ref]) for ref in chosen if ref in images]
+    return [(ref, images[ref]) for ref in chosen if ref in images][:limit]
 
 
 def image_parts(images: list[tuple[str, bytes]], index: SlideIndex) -> list[dict[str, Any]]:
