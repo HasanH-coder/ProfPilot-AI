@@ -44,7 +44,7 @@ from app.core.timing import timed
 from app.db.supabase import Database
 from app.domain import distribution
 from app.domain.calibration import Calibration, render_calibration
-from app.domain.exam_style import StyleNumbers, length_problems, mix_problems, style_numbers
+from app.domain.exam_style import StyleNumbers, length_problems, mix_problems, style_numbers, type_problems
 from app.domain.item_flaws import arrange_choices
 from app.domain.setup import BLOOM_PRESETS
 from app.schemas.ai import (
@@ -585,6 +585,8 @@ def plan_problems(
             f"{spec.duration_minutes}-minute duration. Remove or shorten questions."
         )
     soft.extend(mix_problems(questions, style))
+    professor_format = spec.question_format is not None and spec.question_format.source == "professor"
+    soft.extend(type_problems(questions, style, professor_format=professor_format))
     if spec.question_count_min and len(questions) < spec.question_count_min:
         soft.append(f"Plan at least {spec.question_count_min} questions.")
     if spec.question_count_max and len(questions) > spec.question_count_max:
@@ -613,11 +615,40 @@ def plan_effort(spec: ExamSpec) -> Effort:
     return "medium" if count is not None and count <= _SMALL_EXAM_QUESTIONS else "high"
 
 
-def fit_points(plan: ExamPlan, total: float | None, fixed: AbstractSet[int] = frozenset()) -> ExamPlan:
+def equal_points(plan: ExamPlan, total: float | None, fixed: AbstractSet[int], style: StyleNumbers | None) -> ExamPlan | None:
+    """Every question the same marks, when every question of the professor's previous exams carries the same
+    marks and the plan uses only their question types: the total shared equally (or their marks each, without
+    a total), in whole or half marks. None when that doesn't apply or can't fit; `fixed` questions keep theirs."""
+    if style is None or style.marks is None or not plan.questions:
+        return None
+    if any(q.type not in style.types for q in plan.questions):
+        return None
+    others = [q for q in plan.questions if q.number not in fixed]
+    if not others:
+        return None
+    if total:
+        each = (total - sum(q.points for q in plan.questions if q.number in fixed)) / len(others)
+    else:
+        each = style.marks
+    if each <= 0 or not float(each * 2).is_integer():
+        return None
+    return plan.model_copy(
+        update={"questions": [q if q.number in fixed else q.model_copy(update={"points": each}) for q in plan.questions]}
+    )
+
+
+def fit_points(
+    plan: ExamPlan, total: float | None, fixed: AbstractSet[int] = frozenset(), *, style: StyleNumbers | None = None
+) -> ExamPlan:
     """Scales the planned points to add up to the exam's total, in code, so a points total alone never
     costs another model call. The shares by type, difficulty and level stay as planned (points scale
     together). Whole points when the plan used whole points, else halves. Unchanged when it can't fit.
-    `fixed`: numbers whose points stay as they are (the professor set them); the others make up the rest."""
+    `fixed`: numbers whose points stay as they are (the professor set them); the others make up the rest.
+    `style`: the previous exams in numbers; when they give every question the same marks, so does the plan
+    (see equal_points)."""
+    equal = equal_points(plan, total, fixed, style)
+    if equal is not None:
+        return equal
     if fixed and total:
         kept = sum(q.points for q in plan.questions if q.number in fixed)
         others = plan.model_copy(update={"questions": [q for q in plan.questions if q.number not in fixed]})
@@ -842,7 +873,7 @@ class ExamPlanningService:
             on_text=stream.feed if stream else None,
         )
         kept = await touched() if touched else {}
-        plan = fit_points(keep_questions(plan, kept), ctx.spec.total_points, set(kept))
+        plan = fit_points(keep_questions(plan, kept), ctx.spec.total_points, set(kept), style=ctx.style_numbers)
         _, soft = self.problems(plan, ctx)
         if soft:
             # One focused repair for targets the plan misses.
@@ -882,7 +913,9 @@ class ExamPlanningService:
                 )
                 kept = await touched() if touched else {}
                 if fits_kept(repaired, kept, plan):
-                    repaired = fit_points(keep_questions(repaired, kept, plan), ctx.spec.total_points, set(kept))
+                    repaired = fit_points(
+                        keep_questions(repaired, kept, plan), ctx.spec.total_points, set(kept), style=ctx.style_numbers
+                    )
                     remaining = self.problems(repaired, ctx)[1]
                     if len(remaining) <= len(soft):
                         plan, soft = repaired, remaining
