@@ -10,7 +10,7 @@ import json
 import time
 from urllib.parse import urlparse
 
-import httpx
+import httpx2
 
 from app.core.config import settings
 from app.core.errors import AIServiceError, AITimeoutError, AppError, InvalidInputError
@@ -54,22 +54,22 @@ def gamma_prompt(request: GenerationRequest, course: str, context: Context) -> s
 
 
 class GammaClient:
-    def __init__(self, client: httpx.AsyncClient | None = None):
+    def __init__(self, client: httpx2.AsyncClient | None = None):
         self._client = client
 
-    def _http(self) -> httpx.AsyncClient:
+    def _http(self) -> httpx2.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(
+            self._client = httpx2.AsyncClient(
                 base_url=settings.gamma_api_url.rstrip("/"),
                 headers={"X-API-KEY": settings.gamma_api_key.strip(), "Content-Type": "application/json"},
-                timeout=httpx.Timeout(60),
+                timeout=httpx2.Timeout(60),
             )
         return self._client
 
     async def _call(self, method: str, path: str, **kwargs) -> dict:
         try:
             response = await self._http().request(method, path, **kwargs)
-        except httpx.HTTPError as error:
+        except httpx2.HTTPError as error:
             raise AIServiceError("Gamma could not be reached. Retry shortly.") from error
         if response.status_code == 401:
             raise AppError("The Gamma API key was rejected. Update GAMMA_API_KEY on the server.", code="gamma_unauthorized")
@@ -118,10 +118,10 @@ class GammaClient:
         if urlparse(url).scheme != "https":
             raise AIServiceError("Gamma returned an invalid export link.")
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(120), follow_redirects=True) as client:
+            async with httpx2.AsyncClient(timeout=httpx2.Timeout(120), follow_redirects=True) as client:
                 response = await client.get(url)
                 response.raise_for_status()
-        except httpx.HTTPError as error:
+        except httpx2.HTTPError as error:
             raise AIServiceError("The Gamma PowerPoint export could not be downloaded.") from error
         if not response.content or len(response.content) > MAX_EXPORT:
             raise InvalidInputError("The Gamma export is empty or too large.")

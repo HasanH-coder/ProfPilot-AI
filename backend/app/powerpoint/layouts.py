@@ -138,17 +138,32 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
         title_width = 7.0 if has_visual else 11.4
         elements = [
             text_box(
-                title, 0.90, 1.70 if role == "title" else 2.35, title_width, 1.70,
-                ceiling=theme.heading_size + 12, floor=28, color=light, bold=True,
+                title,
+                0.90,
+                1.70 if role == "title" else 2.35,
+                title_width,
+                1.70,
+                ceiling=theme.heading_size + 12,
+                floor=28,
+                color=light,
+                bold=True,
             ),
-            Shape(**bounds(0.93, 3.55 if role == "title" else 4.15, 1.1, 0.07), shape="rect",
-                  style=Style(fill=tint(theme.accent, 0.55), stroke=tint(theme.accent, 0.55))),
+            Shape(
+                **bounds(0.93, 3.55 if role == "title" else 4.15, 1.1, 0.07),
+                shape="rect",
+                style=Style(fill=tint(theme.accent, 0.55), stroke=tint(theme.accent, 0.55)),
+            ),
         ]
         if points:
             elements.append(
                 text_box(
-                    "\n".join(points)[:600], 0.93, 3.85 if role == "title" else 4.45, title_width, 2.2,
-                    ceiling=min(26, theme.body_size + 2), color=tint(theme.accent, 0.85),
+                    "\n".join(points)[:600],
+                    0.93,
+                    3.85 if role == "title" else 4.45,
+                    title_width,
+                    2.2,
+                    ceiling=min(26, theme.body_size + 2),
+                    color=tint(theme.accent, 0.85),
                 )
             )
         x, width, content_y, content_h = 8.30, 4.35, 1.40, 4.90
@@ -159,12 +174,16 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
         ]
         if role in KICKERS:
             elements.append(
-                Text(**bounds(0.70, 0.16, 6.0, 0.30), text=KICKERS[role],
-                     style=Style(font=theme.font, size=14, bold=True, color=tint(theme.ink, 0.35)))
+                Text(
+                    **bounds(0.70, 0.16, 6.0, 0.30),
+                    text=KICKERS[role],
+                    style=Style(font=theme.font, size=14, bold=True, color=tint(theme.ink, 0.35)),
+                )
             )
         top, bottom = 1.78, 6.82
         text_size = theme.body_size if role != "references" else min(18, theme.body_size)
-        if points and not has_visual and cards and 2 <= len(points) <= 4 and max(map(len, points)) <= 140:
+        card_role = role not in ("exercise", "references")
+        if points and not has_visual and cards and card_role and 2 <= len(points) <= 4 and max(map(len, points)) <= 140:
             # Short point sets read better as cards than as a bullet list.
             count, gap = len(points), 0.28
             columns = count if count != 4 else 2
@@ -178,7 +197,8 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
                 elements.append(
                     Shape(
                         **bounds(0.70 + column * (card_w + gap), top + 0.05 + row * (card_h + gap), card_w, card_h),
-                        shape="roundRect", text=(f"{index + 1}\n" if role == "summary" else "") + point,
+                        shape="roundRect",
+                        text=(f"{index + 1}\n" if role == "summary" else "") + point,
                         style=Style(font=theme.font, size=min(sizes), color=theme.ink, fill=fill, stroke=tint(theme.accent, 0.7)),
                     )
                 )
@@ -187,11 +207,16 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
             value = "\n".join(points)[:2200]
             if role == "exercise":
                 elements.append(
-                    Shape(**bounds(0.62, top - 0.04, width + 0.2, bottom - top + 0.08), shape="roundRect",
-                          allow_overlap=True, style=Style(fill=tint(theme.accent, 0.93), stroke=tint(theme.accent, 0.75)))
+                    Shape(
+                        **bounds(0.62, top - 0.04, width + 0.2, bottom - top + 0.08),
+                        shape="roundRect",
+                        allow_overlap=True,
+                        style=Style(fill=tint(theme.accent, 0.93), stroke=tint(theme.accent, 0.75)),
+                    )
                 )
-                elements.append(text_box(value, 0.85, top + 0.18, width - 0.3, bottom - top - 0.36,
-                                         ceiling=text_size, bullets=True))
+                elements.append(
+                    text_box(value, 0.85, top + 0.18, width - 0.3, bottom - top - 0.36, ceiling=text_size, bullets=True)
+                )
             else:
                 elements.append(text_box(value, 0.72, top + 0.05, width, bottom - top - 0.05, ceiling=text_size, bullets=True))
         x, width = (6.52, 6.10) if points else (0.75, 11.85)

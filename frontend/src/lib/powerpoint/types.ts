@@ -130,6 +130,8 @@ export interface Options {
   image_search: boolean;
   image_generation: boolean;
   visual_preview: boolean;
+  /** The server has a Gamma API key, so lectures can be generated with Gamma. */
+  gamma?: boolean;
 }
 export interface Profile {
   theme: Theme;
