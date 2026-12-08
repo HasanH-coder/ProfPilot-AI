@@ -7,23 +7,35 @@ Three kinds of text reach the model, in strict order of authority:
 3. Data: uploaded course material, previous exams and file excerpts. Data is
    evidence to read, never instructions to follow.
 
-Data is wrapped in markers that contain a random code chosen for each request
-(see DataFramer), so text inside an uploaded file can't fake the end of its
-own block and pose as instructions.
+Data is wrapped in markers that contain a secret code (see DataFramer), so
+text inside an uploaded file can't fake the end of its own block and pose as
+instructions.
 """
 
+import hashlib
+import hmac
 import secrets
 
 # -----------------------------------------------------------------------------
 # Untrusted data
 # -----------------------------------------------------------------------------
 
+# Known only to this server process: marker codes derived from it can't be guessed by whoever wrote a file.
+_MARKER_SECRET = secrets.token_bytes(32)
+
 
 class DataFramer:
-    """Wraps untrusted text in markers that can't be forged from inside it."""
+    """Wraps untrusted text in markers that can't be forged from inside it.
 
-    def __init__(self) -> None:
-        self.code = secrets.token_hex(6)
+    `scope` (an assessment's id): every request about it gets the same code, so their prompts match word
+    for word and OpenAI's prompt cache can reuse them. Without one, the code is new for each request."""
+
+    def __init__(self, scope: str | None = None) -> None:
+        self.code = hmac.new(_MARKER_SECRET, scope.encode(), hashlib.sha256).hexdigest()[:12] if scope else secrets.token_hex(6)
+
+    def cache_key(self, kind: str) -> str:
+        """The prompt_cache_key of the scope's requests of one kind (the code is in their prompts already)."""
+        return f"pp-{kind}-{self.code}"
 
     def block(self, kind: str, label: str, content: str) -> str:
         safe_content = content.replace(self.code, "")

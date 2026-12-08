@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.ai.openai_service import OpenAIService, Usage
-from app.ai.prompts import DataFramer, reviewer_instructions
+from app.ai.prompts import reviewer_instructions
 from app.core.config import settings
 from app.db.supabase import Database
 from app.domain import distribution
@@ -249,7 +249,7 @@ class ExamReviewService:
     # -- AI review ----------------------------------------------------------------------
 
     async def _ai_review(self, ctx: GenerationContext, full: FullExam, found: list[str] | None = None) -> ReviewOutput:
-        framer = DataFramer()
+        framer = ctx.framer
         concepts: list[str] = []
         for row in full.version_questions(full.primary_version["id"]):
             concepts.extend((row.get("concepts") or [])[:2])
@@ -325,6 +325,7 @@ class ExamReviewService:
             ),
             max_output_tokens=40_000,
             usage=self.usage,
+            cache_key=framer.cache_key("review"),
         )
 
     async def _apply_ai_issues(self, full: FullExam, issues: list[ReviewIssue]) -> list[dict[str, Any]]:

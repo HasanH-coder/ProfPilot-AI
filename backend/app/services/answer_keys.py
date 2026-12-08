@@ -15,7 +15,7 @@ import re
 from typing import Any
 
 from app.ai.openai_service import OpenAIService, Usage, gather_limited
-from app.ai.prompts import DataFramer, answer_key_instructions
+from app.ai.prompts import answer_key_instructions
 from app.core.config import settings
 from app.core.errors import AIServiceError, AppError, ConflictError
 from app.db.supabase import Database
@@ -169,8 +169,6 @@ class AnswerKeyService:
         self.ai = ai
         self.usage = usage or Usage()
         self.store = ExamStore(db)
-        # One data-marker code for the job, so its requests share their instructions and can be cached.
-        self.framer = DataFramer()
 
     async def write_one(self, question_id: str) -> dict[str, Any]:
         """Writes (or writes again) one question's answer key, from the question as it is saved. An approved
@@ -232,7 +230,7 @@ class AnswerKeyService:
         self, ctx: GenerationContext, full: FullExam, rows: list[dict[str, Any]]
     ) -> list[tuple[dict[str, Any], str | None]]:
         """Writes the keys of these questions in one request and saves each one whose question is unchanged."""
-        framer = self.framer
+        framer = ctx.framer
         slides = ctx.slides
         cited = question_slides(rows, slides)
         images = await slide_images(
@@ -294,6 +292,7 @@ class AnswerKeyService:
                 schema=AnswerKeyBatch,
                 effort=_effort(rows),
                 max_output_tokens=24_000,
+                cache_key=framer.cache_key("keys"),
                 validate=lambda result: (
                     key_problems(result, rows) or _formula_problems(ctx, rows, result) or internal_text_problems(result)
                 ),

@@ -1,9 +1,11 @@
 """The quality and cost upgrades: fair choice order, item-writing flaws found in code, blind checks of
-multiple-choice keys, one data marker per job (so prompts can be cached), token and cost accounting, and
+multiple-choice keys, one data marker per assessment (so prompts can be cached), token and cost accounting, and
 parallel batches that don't throw away each other's work."""
 
 import asyncio
+import hashlib
 import random
+import re
 import time
 from collections import Counter
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ import pytest
 
 from app.ai.openai_service import OpenAIService, Usage, gather_limited
 from app.ai.pricing import estimate_cost
+from app.ai.prompts import DataFramer
 from app.domain.item_flaws import arrange_choices, mcq_flaws, position_counts
 from app.schemas.ai import AnswerKeyBatch, ChoiceOut, QuestionContent, QuestionKey, VariantBatch, VersionVariant
 from app.services.answer_keys import internal_text_problems
@@ -439,3 +442,24 @@ def test_choices_that_give_reasons_are_still_shuffled():
     ]
     orders = {tuple(c.text for c in arrange_choices(mcq("How?", texts), random.Random(s)).choices) for s in range(10)}
     assert len(orders) > 1
+
+
+def test_data_markers_are_shared_per_assessment_and_stay_secret():
+    marker = DataFramer("assessment-1")
+    assert marker.code == DataFramer("assessment-1").code != DataFramer("assessment-2").code
+    # Derived from a server secret, so knowing the assessment's id isn't enough to forge it.
+    assert marker.code not in hashlib.sha256(b"assessment-1").hexdigest()
+    assert DataFramer().code != DataFramer().code
+    assert marker.cache_key("plan") == f"pp-plan-{marker.code}"
+
+
+def test_every_request_about_an_assessment_uses_its_one_marker(api, supabase, db_a, ai):
+    ready_exam(api, supabase, db_a, keys=True, number_of_versions=1)
+    purposes = ("interpret_assessment", "plan_exam", "generate_questions", "write_answer_keys")
+    codes = {
+        code
+        for purpose in purposes
+        for call in ai.calls_for(purpose)
+        for code in re.findall(r"<<<DATA ([0-9a-f]+) \|", call["instructions"] + call["input"])
+    }
+    assert all(ai.calls_for(purpose) for purpose in purposes) and len(codes) == 1

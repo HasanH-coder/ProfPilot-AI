@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from app.ai.openai_service import OpenAIService, Usage
-from app.ai.prompts import DataFramer, builder_chat_instructions, reviewer_instructions
+from app.ai.prompts import builder_chat_instructions, reviewer_instructions
 from app.ai.tools import function_tool
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, InvalidInputError
@@ -299,7 +299,7 @@ class ExamBuilderService:
     async def _tool_review_question(self, exam: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
         row, number = await self._question_by_number(exam, arguments)
         ctx = await load_generation_context(self.db, exam["exam_project_id"], require_approved=False, exam=exam)
-        framer = DataFramer()
+        framer = ctx.framer
         result = await self.ai.parse(
             purpose="review_question",
             instructions=reviewer_instructions(framer),

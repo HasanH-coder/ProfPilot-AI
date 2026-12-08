@@ -124,21 +124,23 @@ class PromptInterpreterService:
 
         if run:
             await run.stage("interpreting")
-        framer = DataFramer()
+        framer = DataFramer(record.id)
         excerpts, knowledge, pages = await asyncio.gather(
             self._excerpts(record, documents), self.context.get_knowledge(documents), self.context.get_pages(documents)
         )
         attachments = [doc for doc in documents if doc.category == "additional_attachment" and doc.processing_status == "ready"]
+        # The course material first and the professor's request after it: when the professor changes the request
+        # and asks again, the material (most of the input) is read from OpenAI's prompt cache.
         sections = [
-            render_settings(record),
-            render_professor_instructions(record),
-            render_preferences(preferences),
             render_material_overview(documents, framer, mapped=mapped_ids(documents, knowledge)),
             render_inventory(documents, knowledge, framer),
             # Every word of every slide: the authority on what each lecture contains (see slides.py).
             render_all_slides(SlideIndex.build(documents, pages), framer),
             render_style_profile(style, framer),
             render_calibration(calibration, framer),
+            render_settings(record),
+            render_professor_instructions(record),
+            render_preferences(preferences),
             render_excerpts(excerpts, framer),
             (
                 "IMAGE ATTACHMENTS available for questions: "
@@ -161,6 +163,7 @@ class PromptInterpreterService:
             max_output_tokens=24_000,
             validate=lambda result: _interpretation_problems(result, record),
             usage=self.usage,
+            cache_key=framer.cache_key("interpret"),
         )
         spec = apply_professor_settings(output.exam_spec, record)
         failed = [doc for doc in documents if doc.processing_status == "failed"]
@@ -267,7 +270,7 @@ class PromptInterpreterService:
             return record
         brief = record.enhanced_prompt or ""
         current = ExamSpec.model_validate(envelope["spec"])
-        framer = DataFramer()
+        framer = DataFramer(record.id)
         async with timed("update_spec_to_brief", self.usage):
             updated = await self.ai.parse(
                 purpose="update_spec_to_brief",
