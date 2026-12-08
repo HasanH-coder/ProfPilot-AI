@@ -272,3 +272,73 @@ def test_two_professors_teaching_the_same_course_never_share_ratings(api, ai, db
     assert run(AssessmentContextService(db_b).list_documents(assessment_b["id"])) == []
     record_b = run(AssessmentContextService(db_b).get_assessment(assessment_b["id"]))
     assert run(RatedExamService(db_b).calibration_for_assessment(record_b)) is None
+
+
+def _q(label: str, prompt: str) -> ExtractedQuestion:
+    return ExtractedQuestion(label=label, prompt=prompt, type="short_answer", marks=None, topic="t")
+
+
+def test_a_short_exam_is_read_in_one_part():
+    from app.services.rated_exams import split_exam_text
+
+    assert split_exam_text("1. Define overfitting.") == ["1. Define overfitting."]
+
+
+def test_a_long_exam_is_read_whole_in_overlapping_parts():
+    from app.services.rated_exams import _PART_OVERLAP, _READ_BUDGET, split_exam_text
+
+    text = "\n".join(f"{n}. Question number {n} asks something about the course material." for n in range(1, 4000))
+    parts = split_exam_text(text)
+    assert len(parts) > 1 and all(len(part) <= _READ_BUDGET for part in parts)
+    # Nothing is lost: each part starts _PART_OVERLAP characters before the previous one ended, and the
+    # last reaches the end.
+    assert text.startswith(parts[0]) and text.endswith(parts[-1])
+    end = len(parts[0])
+    for part in parts[1:]:
+        start = end - _PART_OVERLAP
+        assert text[start : start + len(part)] == part
+        end = start + len(part)
+    assert end == len(text)
+
+
+def test_a_question_listed_on_both_sides_of_a_seam_is_kept_once_and_whole():
+    from app.services.rated_exams import join_parts
+
+    first = [_q("1", "Define overfitting."), _q("2", "Derive the gradient of the squared")]
+    second = [_q("2", "Derive the gradient of the squared loss for linear regression."), _q("3", "Name a regulariser.")]
+    joined = join_parts([first, second])
+    assert [q.label for q in joined] == ["1", "2", "3"]
+    assert joined[1].prompt.endswith("linear regression.")
+
+
+def test_a_new_section_restarting_its_numbers_is_not_mistaken_for_a_repeat():
+    from app.services.rated_exams import join_parts
+
+    joined = join_parts([[_q("1", "Define overfitting.")], [_q("1", "Compute the entropy of a fair coin.")]])
+    assert [q.prompt for q in joined] == ["Define overfitting.", "Compute the entropy of a fair coin."]
+
+
+def test_every_question_of_a_long_previous_exam_is_listed(api, ai, db_a):
+    course = run(seed_course(db_a))
+    document = seed_previous_exam(db_a, course["id"], name="Final 2024.pdf")
+    run(
+        db_a.insert(
+            "document_chunks",
+            {"document_id": document["id"], "chunk_index": 1, "content": "x " * 70_000, "embedding": None},
+        )
+    )
+
+    def by_part(call):
+        if "part 1 of" in call["input"]:
+            return ExtractedExam(title="Final, 2024", questions=[_q("1", "Define overfitting."), _q("2", "Derive the")])
+        return ExtractedExam(title=None, questions=[_q("2", "Derive the gradient."), _q("3", "Name a regulariser.")])
+
+    ai.on("list_previous_exam_questions", by_part)
+    exam = create(api, document["id"]).json()
+    assert len(ai.calls_for("list_previous_exam_questions")) >= 2
+    assert exam["title"] == "Final, 2024"
+    assert [(q["label"], q["prompt"]) for q in exam["questions"]] == [
+        ("1", "Define overfitting."),
+        ("2", "Derive the gradient."),
+        ("3", "Name a regulariser."),
+    ]

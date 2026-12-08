@@ -24,7 +24,7 @@ from app.core.config import settings
 from app.core.errors import AppError, ConflictError, InvalidInputError, NotFoundError
 from app.db.supabase import Database
 from app.domain.calibration import STORED_CHARACTERS, Calibration, build_calibration, clip, has_evidence, rating_values, summarize
-from app.schemas.ai import ExtractedExam
+from app.schemas.ai import ExtractedExam, ExtractedQuestion
 from app.schemas.common import parse_id
 from app.schemas.rated_exams import QuestionRatingIn
 from app.services.assessment_context import AssessmentContextService, AssessmentRecord
@@ -34,11 +34,65 @@ logger = logging.getLogger("profpilot.rated_exams")
 EXAM_COLUMNS = "id, course_id, origin, document_id, exam_project_id, title, created_at"
 QUESTION_COLUMNS = "id, rated_exam_id, position, label, prompt, question_type, marks, topic, percent_correct, difficulty, basis"
 
-# Characters of a previous exam sent to list its questions, and the most questions kept from one exam.
+# Characters of a previous exam sent in one request to list its questions. A longer exam is read in parts
+# of this size, each starting a little before the last one ended, so a question cut at a part's end is
+# whole in the next. The parts' lists are then joined, dropping the questions both of them listed.
 _READ_BUDGET = 60_000
+_PART_OVERLAP = 4_000
+# The most parts read (about 450,000 characters, far beyond any exam), and how many at once.
+_MAX_PARTS = 8
+_PARTS_AT_ONCE = 4
 _MAX_QUESTIONS = 200
 # Ratings written at once.
 _WRITE_AT_ONCE = 8
+# How far back and ahead of a seam between two parts a repeated question is looked for.
+_SEAM = 3
+
+
+def split_exam_text(text: str) -> list[str]:
+    """The exam's text in parts of at most `_READ_BUDGET` characters, each but the first starting
+    `_PART_OVERLAP` characters before the previous one ended. A part ends at a line break where it can."""
+    if len(text) <= _READ_BUDGET:
+        return [text]
+    parts: list[str] = []
+    start = 0
+    while start < len(text):
+        end = min(start + _READ_BUDGET, len(text))
+        if end < len(text):
+            cut = text.rfind("\n", start + _READ_BUDGET // 2, end)
+            if cut > start:
+                end = cut
+        parts.append(text[start:end])
+        if end >= len(text):
+            break
+        start = max(end - _PART_OVERLAP, start + 1)
+    return parts
+
+
+def _same_question(a: ExtractedQuestion, b: ExtractedQuestion) -> bool:
+    """Whether two entries listed on either side of a seam are one question (one may be cut short)."""
+    if a.label.strip().lower() != b.label.strip().lower():
+        return False
+    first, second = (" ".join(q.prompt.split()).lower() for q in (a, b))
+    shorter, longer = sorted((first, second), key=len)
+    return bool(shorter) and shorter[:60] in longer
+
+
+def join_parts(parts: list[list[ExtractedQuestion]]) -> list[ExtractedQuestion]:
+    """The questions of every part in order, each once: a question listed at the end of one part and again
+    at the start of the next (the overlap) is kept once, in its longer (uncut) form."""
+    joined: list[ExtractedQuestion] = []
+    for questions in parts:
+        seam = len(joined)
+        for index, question in enumerate(questions):
+            if index < _SEAM:
+                match = next((i for i in range(max(0, seam - _SEAM), seam) if _same_question(joined[i], question)), None)
+                if match is not None:
+                    if len(question.prompt) > len(joined[match].prompt):
+                        joined[match] = question
+                    continue
+            joined.append(question)
+    return joined
 
 
 def serialize_question(row: dict[str, Any]) -> dict[str, Any]:
@@ -152,27 +206,47 @@ class RatedExamService:
         text = "\n\n".join(chunk["content"] for chunk in chunks)
         if not text.strip():
             raise ConflictError("ProfPilot couldn't find any text in this file to list its questions from.", code="no_text")
-        if len(text) > _READ_BUDGET:
-            text = text[:_READ_BUDGET] + "\n[…the rest of this exam was omitted for length…]"
+        parts = split_exam_text(text)
+        if len(parts) > _MAX_PARTS:
+            logger.warning("Previous exam %s is longer than %d parts; the rest is not listed", document.id, _MAX_PARTS)
+            parts = parts[:_MAX_PARTS]
+            parts[-1] += "\n[…the rest of this exam was omitted for length…]"
 
         framer = DataFramer()
-        extracted = await self.ai.parse(
-            purpose="list_previous_exam_questions",
-            instructions=rated_exam_instructions(framer),
-            input="List the questions of this previous exam.\n\n"
-            + framer.block("previous_exam", f'"{document.original_name}"', text),
-            schema=ExtractedExam,
-            effort="low",
-            verbosity="low",
-            max_output_tokens=20_000,
-            usage=self.usage,
-            model=settings.light_model,
+        instructions = rated_exam_instructions(framer)
+
+        async def read(number: int, part: str) -> ExtractedExam:
+            where = (
+                ""
+                if len(parts) == 1
+                else f"This is part {number} of {len(parts)} of the exam, which was too long to send at once; the "
+                "parts overlap a little. Text before the first question number in this part belongs to a question "
+                "listed in the previous part: skip it. If the part ends in the middle of a question, list it as far "
+                "as it goes.\n\n"
+            )
+            return await self.ai.parse(
+                purpose="list_previous_exam_questions",
+                instructions=instructions,
+                input="List the questions of this previous exam.\n\n"
+                + where
+                + framer.block("previous_exam", f'"{document.original_name}"', part),
+                schema=ExtractedExam,
+                effort="low",
+                verbosity="low",
+                max_output_tokens=20_000,
+                usage=self.usage,
+                model=settings.light_model,
+            )
+
+        extracted: list[ExtractedExam] = await gather_limited(
+            _PARTS_AT_ONCE, [read(number, part) for number, part in enumerate(parts, start=1)]
         )
-        questions = [q for q in extracted.questions if (q.prompt or "").strip()][:_MAX_QUESTIONS]
+        listed = join_parts([[q for q in exam.questions if (q.prompt or "").strip()] for exam in extracted])
+        questions = listed[:_MAX_QUESTIONS]
         if not questions:
             raise ConflictError("ProfPilot couldn't find any questions in this file.", code="no_questions")
 
-        title = (extracted.title or "").strip() or document.original_name
+        title = next((exam.title.strip() for exam in extracted if (exam.title or "").strip()), "") or document.original_name
         try:
             created = await self.db.insert(
                 "rated_exams",
