@@ -1,5 +1,8 @@
 """Deterministic academic layouts. Model output supplies content and diagram topology only."""
 
+import math
+from typing import Literal
+
 from pydantic import Field
 
 from app.powerpoint.schema import (
@@ -15,6 +18,7 @@ from app.powerpoint.schema import (
     Image,
     Layout,
     Series,
+    Shape,
     Short,
     Slide,
     Spec,
@@ -53,6 +57,9 @@ class OutlineItem(Spec):
     title: Short
     objective: Body
     layout: Layout
+    # The one claim the slide proves, and what it covers (example, visual, source locations). Older plans lack both.
+    message: Short = ""
+    brief: Body = ""
 
 
 class Outline(Spec):
@@ -79,36 +86,116 @@ class GenerationRequest(Spec):
     review_outline: bool = False
     personalize: bool = True
     quality_check: bool = True
+    engine: Literal["profpilot", "gamma"] = "profpilot"
 
 
-def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=None) -> Slide:
+KICKERS = {"example": "WORKED EXAMPLE", "exercise": "CHECK YOUR UNDERSTANDING", "summary": "KEY TAKEAWAYS"}
+
+
+def tint(color: str, amount: float) -> str:
+    """Blend a theme color toward white so panels and cards stay legible behind ink-colored text."""
+    channels = [int(color[index : index + 2], 16) for index in (1, 3, 5)]
+    return "#" + "".join(f"{round(value + (255 - value) * amount):02X}" for value in channels)
+
+
+def fit_size(text: str, width: float, height: float, ceiling: float, floor: float, *, bullets: bool = False) -> float:
+    """Largest font size (points) at which the text fits its box, using the same estimate as inspect_deck."""
+    size = float(ceiling)
+    while size > floor:
+        usable = width - (size / 72 if bullets else 0)
+        capacity = max(1, int(usable * 72 / (size * 0.55)))
+        lines = sum(max(1, math.ceil(len(line) / capacity)) for line in (text.splitlines() or [""]))
+        if lines * size * 1.2 <= height * 72:
+            return size
+        size -= 1
+    return float(floor)
+
+
+def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=None, cards: bool = True) -> Slide:
+    """Role-aware deterministic layout. `cards` sets two to four short points as cards. Paired lectures turn it off."""
     theme = deck.theme
     title = draft.title.strip()[:150]
-    cover = draft.layout in ("title", "section")
+    role = draft.layout
+    cover = role in ("title", "section")
     sx, sy = deck.width / 13.333333, deck.height / 7.5
-    heading = Style(font=theme.font, color=theme.accent, bold=True, size=theme.heading_size + (8 if cover else 0))
     body = Style(font=theme.font, color=theme.ink, size=theme.body_size)
     compact = body.model_copy(update={"size": min(17, body.size)})
+    points = [point.strip() for point in draft.points if point.strip()]
 
     def bounds(x, y, w, h):
         return {"x": x * sx, "y": y * sy, "width": w * sx, "height": h * sy}
 
-    primary = Text(
-        **(bounds(0.90, 1.62, 11.55, 1.55) if cover else bounds(0.66, 0.53, 12.0, 1.0)),
-        text=title,
-        style=heading,
-    )
-    elements = [primary]
+    def text_box(value, x, y, w, h, *, ceiling, floor=16, bullets=False, **style):
+        size = fit_size(value, w * sx, h * sy, ceiling, floor, bullets=bullets)
+        return Text(**bounds(x, y, w, h), text=value, bullets=bullets, style=body.model_copy(update={"size": size, **style}))
+
     has_visual = bool(image_id or draft.nodes or draft.code or draft.latex or draft.table or draft.series or draft.secondary)
-    if draft.points:
-        position = bounds(0.93, 3.38, 10.9, 2.55) if cover else bounds(0.72, 1.85, 5.50 if has_visual else 11.85, 4.92)
-        elements.append(Text(**position, text="\n".join(draft.points)[:2200], bullets=not cover, style=body))
-    x, width = (6.52, 6.10) if draft.points and not cover else (0.75, 11.85)
+    background = None
     if cover:
-        x, width = (8.3, 4.35) if has_visual else (0.93, 11)
-        if draft.points and has_visual:
-            elements[-1].width = 6.9 * sx
-    content_y, content_h = (3.42, 3.30) if cover else (1.83, 4.95)
+        # Covers and section dividers: a full accent background with light type.
+        background = theme.accent
+        light = "#FFFFFF"
+        title_width = 7.0 if has_visual else 11.4
+        elements = [
+            text_box(
+                title, 0.90, 1.70 if role == "title" else 2.35, title_width, 1.70,
+                ceiling=theme.heading_size + 12, floor=28, color=light, bold=True,
+            ),
+            Shape(**bounds(0.93, 3.55 if role == "title" else 4.15, 1.1, 0.07), shape="rect",
+                  style=Style(fill=tint(theme.accent, 0.55), stroke=tint(theme.accent, 0.55))),
+        ]
+        if points:
+            elements.append(
+                text_box(
+                    "\n".join(points)[:600], 0.93, 3.85 if role == "title" else 4.45, title_width, 2.2,
+                    ceiling=min(26, theme.body_size + 2), color=tint(theme.accent, 0.85),
+                )
+            )
+        x, width, content_y, content_h = 8.30, 4.35, 1.40, 4.90
+    else:
+        elements = [
+            text_box(title, 0.66, 0.48, 12.0, 0.92, ceiling=theme.heading_size, floor=22, color=theme.accent, bold=True),
+            Shape(**bounds(0.70, 1.46, 0.9, 0.06), shape="rect", style=Style(fill=theme.accent, stroke=theme.accent)),
+        ]
+        if role in KICKERS:
+            elements.append(
+                Text(**bounds(0.70, 0.16, 6.0, 0.30), text=KICKERS[role],
+                     style=Style(font=theme.font, size=14, bold=True, color=tint(theme.ink, 0.35)))
+            )
+        top, bottom = 1.78, 6.82
+        text_size = theme.body_size if role != "references" else min(18, theme.body_size)
+        if points and not has_visual and cards and 2 <= len(points) <= 4 and max(map(len, points)) <= 140:
+            # Short point sets read better as cards than as a bullet list.
+            count, gap = len(points), 0.28
+            columns = count if count != 4 else 2
+            rows = 1 if count != 4 else 2
+            card_w = (11.9 - gap * (columns - 1)) / columns
+            card_h = min(3.2, (bottom - top - gap * (rows - 1)) / rows)
+            fill = tint(theme.accent, 0.92 if role != "summary" else 0.86)
+            sizes = [fit_size(point, card_w * sx - 0.4, card_h * sy - 0.5, min(24, text_size), 16) for point in points]
+            for index, point in enumerate(points):
+                column, row = index % columns, index // columns
+                elements.append(
+                    Shape(
+                        **bounds(0.70 + column * (card_w + gap), top + 0.05 + row * (card_h + gap), card_w, card_h),
+                        shape="roundRect", text=(f"{index + 1}\n" if role == "summary" else "") + point,
+                        style=Style(font=theme.font, size=min(sizes), color=theme.ink, fill=fill, stroke=tint(theme.accent, 0.7)),
+                    )
+                )
+        elif points:
+            width = 5.45 if has_visual else 11.85
+            value = "\n".join(points)[:2200]
+            if role == "exercise":
+                elements.append(
+                    Shape(**bounds(0.62, top - 0.04, width + 0.2, bottom - top + 0.08), shape="roundRect",
+                          allow_overlap=True, style=Style(fill=tint(theme.accent, 0.93), stroke=tint(theme.accent, 0.75)))
+                )
+                elements.append(text_box(value, 0.85, top + 0.18, width - 0.3, bottom - top - 0.36,
+                                         ceiling=text_size, bullets=True))
+            else:
+                elements.append(text_box(value, 0.72, top + 0.05, width, bottom - top - 0.05, ceiling=text_size, bullets=True))
+        x, width = (6.52, 6.10) if points else (0.75, 11.85)
+        content_y, content_h = top + 0.05, bottom - top - 0.05
     visual_types = [
         (kind, payload)
         for kind, payload in [
@@ -149,17 +236,35 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
             elif kind == "chart":
                 obj = Chart(**block, categories=draft.categories, series=payload, style=compact.model_copy(update={"size": 12}))
             else:
-                obj = Text(**block, text="\n".join(payload)[:2200], bullets=True, style=body)
+                value = "\n".join(payload)[:2200]
+                size = fit_size(value, block["width"], block["height"], body.size, 16, bullets=True)
+                obj = Text(**block, text=value, bullets=True, style=body.model_copy(update={"size": size}))
             elements.append(obj)
     citations = [Citation(source_id=value.source_id, location=value.location) for value in draft.citations]
     identifiers = {"id": slide_id} if slide_id else {}
     return Slide(
-        **identifiers, title=title, layout=draft.layout, notes=draft.notes[:6000], elements=elements, citations=citations
+        **identifiers,
+        title=title,
+        layout=draft.layout,
+        background=background,
+        notes=draft.notes[:6000],
+        elements=elements,
+        citations=citations,
     )
 
 
+def content_elements(slide: Slide) -> list:
+    """The objects a draft contributes beyond its title and the layout's decorations (accent rules, panels, kickers)."""
+    return [
+        obj
+        for obj in slide.elements[1:]
+        if not (isinstance(obj, Shape) and not obj.text)
+        and not (isinstance(obj, Text) and not obj.bullets and obj.text in KICKERS.values())
+    ]
+
+
 def blank_slide(deck: DeckSpec, title: str = "Untitled slide") -> Slide:
-    return layout_slide(
+    slide = layout_slide(
         deck,
         SlideDraft(
             title=title,
@@ -180,6 +285,9 @@ def blank_slide(deck: DeckSpec, title: str = "Untitled slide") -> Slide:
             citations=[],
         ),
     )
+    # A slide the professor builds by hand starts with its title alone, without generated decoration.
+    slide.elements = slide.elements[:1]
+    return slide
 
 
 def default_theme(style: str) -> Theme:

@@ -18,7 +18,15 @@ from app.db.supabase import Database
 from app.powerpoint.assets import create_asset, read_asset
 from app.powerpoint.context import Context
 from app.powerpoint.illustrated import subject
-from app.powerpoint.layouts import Batch, GenerationRequest, Outline, OutlineItem, SlideDraft, layout_slide
+from app.powerpoint.layouts import (
+    Batch,
+    GenerationRequest,
+    Outline,
+    OutlineItem,
+    SlideDraft,
+    content_elements,
+    layout_slide,
+)
 from app.powerpoint.live import Progress, SlidePreview
 from app.powerpoint.schema import Body, Code, DeckSpec, Equation, Image, Preferences, Shape, Slide, Spec, Text
 from app.powerpoint.store import dump
@@ -89,7 +97,9 @@ async def record_usage(db: Database, operation: str, model: str, start: float, s
         logger.warning("Could not record presentation AI usage for %s", operation)
 
 
-async def ask(db: Database, ai: TextProvider, *, operation: str, schema, input, instructions: str, vision=False, **kwargs):
+async def ask(
+    db: Database, ai: TextProvider, *, operation: str, schema, input, instructions: str, vision=False, effort="low", **kwargs
+):
     start = time.monotonic()
     usage = Usage()
     model = (settings.ppt_vision_model if vision else settings.ppt_text_model) or settings.reasoning_model
@@ -103,7 +113,7 @@ async def ask(db: Database, ai: TextProvider, *, operation: str, schema, input, 
                 instructions=ACADEMIC + "\n\n" + instructions,
                 usage=usage,
                 model=model,
-                effort="low",
+                effort=effort,
                 verbosity="low",
                 **kwargs,
             )
@@ -196,7 +206,32 @@ def profile_text(profile: Preferences) -> str:
     return json.dumps(dump(profile), ensure_ascii=False) if profile.enabled else "Use standard academic conventions."
 
 
-def check_outline(outline: Outline, count: int, *, paired: bool = False) -> list[str]:
+PLAN_RULES = """Plan the lecture the way an expert teacher builds a deck: a narrative, not a list of topics.
+- Arc: open with a title slide, motivate the topic with a concrete problem or question, then build each concept on the
+  previous one (definition -> intuition -> worked example with real numbers -> pitfalls), add a check-for-understanding
+  exercise after the main concepts, and close with a summary of takeaways. Short decks keep the same arc, compressed.
+- Each slide teaches exactly one idea. "message" is the single claim the slide proves, as one full sentence a student
+  could write down. Messages never repeat across slides.
+- Titles are short (at most nine words) and say the point ("Accuracy misleads on imbalanced data"), not just a topic
+  label ("Accuracy"). The title slide and section dividers are the exception.
+- "brief" tells the slide writer what to show: the example, data, comparison, process or formula to use; the best
+  visual (table, chart, diagram, code, equation, image or plain points); and the source locations to draw on.
+- Choose the layout by role: title, section (divider before a major part, only in long decks), content, columns
+  (comparison), example (worked example), exercise (students act), summary, references (only if requested).
+  Vary layouts and visuals; never use the same visual type on more than three consecutive slides."""
+
+WRITER_RULES = """Write each assigned slide so it proves its planned message, following its brief.
+- Slide text is for the audience, not the speaker: at most four points of one line each (under 90 characters),
+  phrased as complete, specific statements with concrete terms, numbers or examples from the sources. No filler
+  ("It is important to note"), no repetition of the title, no points copied from other slides in the plan.
+- Prefer one strong visual over text when the brief suggests it: tables for comparisons, charts for real numeric data
+  only, diagrams for processes and relationships, code for algorithms, equations for formulas.
+- Worked examples show the actual numbers and each step. Exercises pose a concrete task students can do in minutes.
+- Summary slides restate the lecture's distinct takeaways, two to four of them.
+- Speaker notes (3-6 sentences): what to say, one question to ask the class, and a common misconception to address."""
+
+
+def check_outline(outline: Outline, count: int, *, paired: bool = False, strict: bool = True) -> list[str]:
     titles = [item.title.strip().casefold() for item in outline.items]
     issues = []
     if len(titles) != count:
@@ -209,13 +244,35 @@ def check_outline(outline: Outline, count: int, *, paired: bool = False) -> list
         subjects = [subject(item.title).casefold() for item in outline.items]
         if subjects[::2] != subjects[1::2] or len(set(subjects[::2])) != count // 2:
             issues.append("Each definition and diagram pair must share a distinct topic name.")
+    if strict and not paired and len(titles) == count:
+        messages = [item.message.strip().casefold() for item in outline.items]
+        if any(not message for message in messages) or len(set(messages)) != len(messages):
+            issues.append("Give every slide a distinct one-sentence message.")
+        if count >= 5 and outline.items[0].layout != "title":
+            issues.append("Start the lecture with a title slide.")
+        if count >= 8 and not {"example", "exercise"} & {item.layout for item in outline.items}:
+            issues.append("Include at least one worked example or exercise slide.")
     return issues
+
+
+def lenient(strict, hard):
+    """Use the full rules for the first answer and only the hard rules for the repair, so a deck is not lost over style."""
+    calls = 0
+
+    def validate(value):
+        nonlocal calls
+        calls += 1
+        return strict(value) if calls == 1 else hard(value)
+
+    return validate
 
 
 async def plan_lecture(
     db: Database, ai: TextProvider, deck: DeckSpec, request: GenerationRequest, profile: Preferences, context: Context
 ) -> Outline:
     instructions = f"Plan exactly {request.slide_count} slides with objectives, progressive topics and varied layouts."
+    if not request.paired_visuals:
+        instructions += "\n" + PLAN_RULES
     if request.paired_visuals:
         instructions += (
             " Plan each topic as two consecutive slides, with the same short topic name in both titles, followed by "
@@ -230,8 +287,12 @@ async def plan_lecture(
         input=f"Course: {deck.course}\nRequirements: {request.model_dump_json()}\nProfessor profile: {profile_text(profile)}\n"
         f"Source data: {context.prompt(request.topic)}",
         instructions=instructions,
-        max_output_tokens=8500,
-        validate=lambda value: check_outline(value, request.slide_count, paired=request.paired_visuals),
+        max_output_tokens=12000,
+        effort="medium",
+        validate=lenient(
+            lambda value: check_outline(value, request.slide_count, paired=request.paired_visuals),
+            lambda value: check_outline(value, request.slide_count, paired=request.paired_visuals, strict=False),
+        ),
     )
 
 
@@ -278,14 +339,26 @@ async def write_batch(
 ) -> Batch:
     query = request.topic + " " + " ".join(item.title + " " + item.objective for item in items)
     use_images = request.allow_images and not request.paired_visuals and settings.ppt_enable_image_generation
+    plan = [
+        {"slide": number, "title": item.title, "message": item.message} if item.message else item.title
+        for number, item in enumerate(outline.items, 1)
+    ]
     payload = (
         f"Course: {deck.course}\nProfessor profile: {profile_text(profile)}\nRequirements: {request.model_dump_json()}\n"
-        f"Lecture progression: {json.dumps([item.title for item in outline.items])}\n"
+        f"Learning objectives: {json.dumps(outline.objectives, ensure_ascii=False)}\n"
+        f"Whole lecture plan, for continuity (write only your batch): {json.dumps(plan, ensure_ascii=False)}\n"
         f"Batch starts at slide {offset + 1}, with these exact assignments: {json.dumps([dump(item) for item in items])}\n"
         f"AI image generation authorized: {use_images}\nSource data: {context.prompt(query)}"
     )
     images = await source_images(db, context)
     instructions = DRAFT_RULES
+    if not request.paired_visuals:
+        instructions += "\n" + WRITER_RULES
+        if use_images:
+            instructions += (
+                "\nRequest an image_prompt on at most one or two slides where a picture teaches better than text "
+                "(a real-world scene, an object or a metaphor); describe the scene only, with no text in the image."
+            )
     if request.paired_visuals:
         instructions += (
             " Use the absolute slide number. Odd slides need a definition, a concrete fictional example, and its "
@@ -296,6 +369,11 @@ async def write_batch(
             "Leave the other visual fields empty. For security topics, describe the concept and where it occurs "
             "using fictional components and observable effects. Omit attack procedures, payloads, or exploit code."
         )
+
+    def hard(batch):
+        if len(batch.slides) != len(items):
+            return [f"Return exactly {len(items)} slides for this batch."]
+        return [f"Slide {offset + index} must have a title." for index, d in enumerate(batch.slides, 1) if not d.title.strip()]
 
     def validate(batch):
         problems = check_drafts(batch.slides, len(items), deck, context, use_images, query)
@@ -310,7 +388,7 @@ async def write_batch(
                     problems.append(f"Slide {number} must leave its extra visual fields empty.")
         return problems
 
-    return await ask(
+    batch = await ask(
         db,
         ai,
         operation="full_generation",
@@ -320,8 +398,40 @@ async def write_batch(
         vision=bool(images),
         max_output_tokens=12000,
         cache_key=f"ppt-{deck.id}",
-        validate=validate,
+        # Paired lectures depend on their exact structure, so they keep every rule through the repair.
+        validate=validate if request.paired_visuals else lenient(validate, hard),
     )
+    return Batch(slides=[sanitize_draft(deck, draft, context, use_images, query) for draft in batch.slides])
+
+
+def sanitize_draft(deck: DeckSpec, draft: SlideDraft, context: Context, allow_images: bool, query: str) -> SlideDraft:
+    """Keep a slide that still breaks a rule after the repair attempt: drop what is invalid instead of failing the job."""
+    selected = json.loads(context.prompt(query))["selected_source_excerpts"]
+    locations = {(row["source_id"], row["location"]) for row in selected}
+    assets = {asset["id"] for asset in context.images}
+    fields = {
+        "points": draft.points[:7],
+        "secondary": draft.secondary[:7],
+        "citations": [item for item in draft.citations if (item.source_id, item.location) in locations],
+        "image_asset": draft.image_asset if draft.image_asset in assets else "",
+        "image_prompt": draft.image_prompt if allow_images else "",
+    }
+    draft = draft.model_copy(update=fields)
+    removable = [
+        {"nodes": [], "edges": []},
+        {"series": [], "categories": []},
+        {"table": []},
+        {"latex": ""},
+        {"code": "", "language": ""},
+    ]
+    for removal in [{}, *removable]:
+        draft = draft.model_copy(update=removal)
+        try:
+            layout_slide(deck, draft, image_id=draft.image_asset or None)
+            return draft
+        except (ValidationError, ValueError):
+            continue
+    return draft
 
 
 class EditRequest(Spec):
@@ -520,7 +630,7 @@ async def propose(
                     slide_id = slide.id if slide and change.action != "append_slide" else preview.new_slide
                     staged = layout_slide(deck, draft, image_id=pending_id, slide_id=slide_id)
                     if slide and change.action == "append_objects":
-                        staged = slide.model_copy(update={"elements": [*slide.elements, *staged.elements[1:]]})
+                        staged = slide.model_copy(update={"elements": [*slide.elements, *content_elements(staged)]})
                     on_image = await preview.image(staged, pending_id)
                 image_id = (await generate_image(db, ai, draft.image_prompt, on_preview=on_image))["id"]
                 generated += 1
@@ -529,7 +639,7 @@ async def propose(
             cited_ids = {citation.source_id for citation in spec.citations}
             sources = [dump(source) for source in context.sources if source.id in cited_ids]
             if slide and change.action == "append_objects":
-                additions = spec.elements[1:]
+                additions = content_elements(spec)
                 if additions:
                     operations.append(
                         {

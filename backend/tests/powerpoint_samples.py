@@ -298,7 +298,7 @@ def neural_networks():
                 ],
                 notes="Discuss when classification scores can be interpreted as probabilities.",
             ),
-            draft(
+            xor := draft(
                 "An XOR classification fixture",
                 layout="example",
                 points=[
@@ -319,9 +319,10 @@ def neural_networks():
     stream = io.BytesIO()
     image.save(stream, format="PNG")
     asset_id = uuid5(NAMESPACE_URL, "profpilot-fixture:xor")
-    slide = deck.slides[-2]
-    slide.elements[1].width = 5.45
-    slide.elements.append(Image(asset_id=asset_id, x=6.55, y=2, width=5.95, height=4.65, alt="Four synthetic XOR observations."))
+    # Lay the slide out again with its picture, keeping its ID. The draft already carries the citation.
+    slide = layout_slide(deck, xor, image_id=asset_id, slide_id=deck.slides[-2].id)
+    next(obj for obj in slide.elements if isinstance(obj, Image)).alt = "Four synthetic XOR observations."
+    deck.slides[-2] = slide
     return deck, {asset_id: ({"mime": "image/png", "width": 720, "height": 480, "origin": {}}, stream.getvalue())}
 
 

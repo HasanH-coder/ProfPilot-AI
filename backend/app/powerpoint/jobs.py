@@ -26,6 +26,7 @@ from app.powerpoint.validation import inspect_deck
 
 logger = logging.getLogger(__name__)
 LEASE_AGE = timedelta(minutes=8)
+BATCH_WAVE = 3  # Slide batches written at once; each still passes the shared OpenAI call limit.
 ACTIVE = ("queued", "running", "awaiting_outline")
 
 
@@ -288,14 +289,23 @@ class PresentationJobs:
         warnings = list(dict.fromkeys([*context.warnings, *checkpoint.get("warnings", [])]))
         generated_images = checkpoint.get("generated_images", 0)
         draft_progress = 34 if request.paired_visuals else 58
-        for offset in range(len(slides), len(outline.items), settings.ppt_batch_size):
-            group = outline.items[offset : offset + settings.ppt_batch_size]
+        size = settings.ppt_batch_size
+        # The outline fixes every batch's assignment, so batches are written in parallel waves and saved in order.
+        wave = size * BATCH_WAVE
+        for start in range(len(slides), len(outline.items), wave):
+            offsets = range(start, min(start + wave, len(outline.items)), size)
+            last = min(start + wave, len(outline.items))
             await update(
-                stage=f"Writing slides {offset + 1}–{offset + len(group)}",
-                progress=22 + offset * draft_progress // len(outline.items),
+                stage=f"Writing slides {start + 1}–{last}",
+                progress=22 + start * draft_progress // len(outline.items),
             )
-            batch = await write_batch(db, ai, deck, request, profile, context, outline, group, offset)
-            for draft in batch.slides:
+            batches = await asyncio.gather(
+                *(
+                    write_batch(db, ai, deck, request, profile, context, outline, outline.items[offset : offset + size], offset)
+                    for offset in offsets
+                )
+            )
+            for draft in (draft for batch in batches for draft in batch.slides):
                 image_id = draft.image_asset or None
                 if draft.image_prompt and not image_id and request.allow_images and generated_images < 2:
                     generated_images += 1
@@ -308,7 +318,7 @@ class PresentationJobs:
                     index = len(slides)
                     title = paired_title(outline.items[index - index % 2].title, diagram=bool(index % 2))
                     draft = draft.model_copy(update={"title": title, "layout": "content"})
-                slides.append(layout_slide(deck, draft, image_id=image_id))
+                slides.append(layout_slide(deck, draft, image_id=image_id, cards=not request.paired_visuals))
             checkpoint.update(slides=[dump(slide) for slide in slides], warnings=warnings, generated_images=generated_images)
             await update(checkpoint=checkpoint, progress=22 + len(slides) * draft_progress // len(outline.items))
         deck.slides = slides

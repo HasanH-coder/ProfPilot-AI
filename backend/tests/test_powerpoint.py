@@ -60,7 +60,12 @@ def setup_full(ai, *, count, with_image=False):
         return Outline(
             objectives=["Explain algorithm behavior"],
             items=[
-                OutlineItem(title=f"Checkpoint {index + 1}", layout="content", objective="Practice a concept")
+                OutlineItem(
+                    title=f"Checkpoint {index + 1}",
+                    layout="title" if index == 0 else "example" if index == 1 else "content",
+                    objective="Practice a concept",
+                    message=f"Checkpoint {index + 1} teaches one distinct idea.",
+                )
                 for index in range(count)
             ],
         )
@@ -411,7 +416,14 @@ async def test_twenty_mocked_professors_use_a_bounded_worker_pool(supabase, ai, 
 
     def planner(_):
         return Outline(
-            items=[OutlineItem(title="Scheduling objective", layout="content", objective="Explain turnaround")],
+            items=[
+                OutlineItem(
+                    title="Scheduling objective",
+                    layout="content",
+                    objective="Explain turnaround",
+                    message="Turnaround measures completion time from arrival.",
+                )
+            ],
             objectives=["Explain turnaround"],
         )
 
