@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { apiRequest, errorMessage } from "@/lib/api/client";
+import { definitionOrigin as origin } from "@/lib/rated-exams/definitions";
 import { LEVELS, LEVEL_LABELS, LEVEL_RANGES, type Level } from "@/lib/rated-exams/scale";
 import type { LevelDefinitions, RatedExam } from "@/lib/rated-exams/types";
 
@@ -19,13 +20,6 @@ const wordsOf = (definitions: LevelDefinitions): Words => ({
   medium: definitions.medium,
   hard: definitions.hard,
 });
-
-function origin(definitions: LevelDefinitions): string {
-  if (definitions.source === "professor") return "Your definitions";
-  if (definitions.writtenFrom === "ratings") return "Written by ProfPilot from your ratings";
-  if (definitions.writtenFrom === "material") return "Written by ProfPilot from the course material";
-  return "Written by ProfPilot";
-}
 
 type Props = {
   courseId: string;
