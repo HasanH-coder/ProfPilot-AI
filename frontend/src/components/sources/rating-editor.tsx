@@ -60,9 +60,12 @@ const BASIS_TEXT: Record<"measured" | "rated" | "overridden" | "predicted", stri
 // On a previous exam, a predicted level is a suggestion ProfPilot made for the professor to accept or change.
 const SUGGESTED_TEXT = "ProfPilot's suggestion: choose a level to accept it";
 
-/** The questions whose level is ProfPilot's suggestion and that the professor hasn't rated in this editor yet. */
+/**
+ * The questions whose level is still only ProfPilot's (its suggestion for a previous exam, or the level it expected
+ * for an exam it wrote) and that the professor hasn't rated in this editor yet. Confirming one makes that level the
+ * professor's rating, so it counts like any other.
+ */
 function pendingSuggestions(exam: RatedExam, draft: (question: RatedQuestion) => Draft): RatedQuestion[] {
-  if (exam.origin !== "uploaded") return [];
   return exam.questions.filter((question) => {
     const current = draft(question);
     return question.basis === "predicted" && question.difficulty !== null && current.level === null && current.percent.trim() === "";
@@ -164,6 +167,17 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
           wrong choice picked by under {RARELY_PICKED_PERCENT}% of them is flagged: a distractor almost nobody picks
           does no work.
         </p>
+        {!uploaded && pending.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={acceptAll} disabled={saving}>
+              <CheckCheck /> Confirm all {pending.length} {pending.length === 1 ? "level" : "levels"}
+            </Button>
+            <span>
+              Levels ProfPilot expected don&apos;t count until you check them. Tick a question when its level matches how
+              your students found it; it then counts as your rating once you save.
+            </span>
+          </div>
+        )}
         {uploaded && (unrated > 0 || pending.length > 0) && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {unrated > 0 && (
@@ -247,6 +261,17 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
                       </button>
                     ))}
                   </div>
+                  {predicted && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Confirm ${LEVEL_LABELS[predicted]} for question ${question.label}`}
+                      onClick={() => setDraft(question, { ...current, level: predicted })}
+                    >
+                      <Check /> Confirm
+                    </Button>
+                  )}
                 </div>
                 <p className="text-[11px] text-muted-foreground" aria-live="polite">
                   {Number.isNaN(share) ? (

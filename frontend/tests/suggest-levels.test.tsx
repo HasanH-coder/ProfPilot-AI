@@ -130,6 +130,49 @@ test("accepting all keeps the choice counts the professor typed", async () => {
   });
 });
 
+const written: RatedExam = {
+  ...suggested,
+  origin: "generated",
+  documentId: null,
+  assessmentId: "a-1",
+};
+
+test("ticking a level ProfPilot expected makes it the professor's rating to save", async () => {
+  await render(<RatingEditor exam={written} onSaved={vi.fn()} />);
+
+  await expect.element(page.getByRole("button", { name: "Save ratings" })).toBeDisabled();
+  await page.getByRole("button", { name: "Confirm Hard for question 2" }).click();
+
+  await expect.element(page.getByRole("group", { name: "Level of question 2" }).getByRole("button", { name: "Hard" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect.element(page.getByRole("button", { name: "Confirm Hard for question 2" })).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Save 1 rating" }).click();
+
+  expect(apiRequest).toHaveBeenCalledWith("/api/rated-exams/exam-1/ratings", {
+    method: "PUT",
+    body: { ratings: [{ questionId: "q2", percentCorrect: null, difficulty: "hard" }] },
+  });
+});
+
+test("confirming all levels of an exam ProfPilot wrote leaves the ones with results alone", async () => {
+  await render(<RatingEditor exam={written} onSaved={vi.fn()} />);
+
+  await page.getByRole("button", { name: "Confirm all 2 levels" }).click();
+  await page.getByRole("button", { name: "Save 2 ratings" }).click();
+
+  expect(apiRequest).toHaveBeenCalledWith("/api/rated-exams/exam-1/ratings", {
+    method: "PUT",
+    body: {
+      ratings: [
+        { questionId: "q2", percentCorrect: null, difficulty: "hard" },
+        { questionId: "q3", percentCorrect: null, difficulty: "medium" },
+      ],
+    },
+  });
+});
+
 test("an exam ProfPilot wrote offers no suggestions", async () => {
   await render(<RatingEditor exam={{ ...unrated, origin: "generated", documentId: null, assessmentId: "a-1" }} onSaved={vi.fn()} />);
 
