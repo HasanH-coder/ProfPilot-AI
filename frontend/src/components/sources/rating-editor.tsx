@@ -8,13 +8,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { apiRequest, errorMessage } from "@/lib/api/client";
-import { RARELY_PICKED_PERCENT, choiceShares, formatShare, parseCount } from "@/lib/rated-exams/distractors";
 import { LEVELS, LEVEL_LABELS, LEVEL_RANGES, levelForPercent, type Level } from "@/lib/rated-exams/scale";
 import type { QuestionRating, RatedExam, RatedQuestion } from "@/lib/rated-exams/types";
 import { cn } from "@/lib/utils";
 
-/** What the professor has typed for one question, before it is saved: counts are by choice id. */
-type Draft = { percent: string; level: Level | null; counts: Record<string, string> };
+/** What the professor has typed for one question, before it is saved. */
+type Draft = { percent: string; level: Level | null };
 
 function draftOf(question: RatedQuestion): Draft {
   // A predicted level is only ProfPilot's guess: it becomes the professor's rating once they choose it.
@@ -22,24 +21,7 @@ function draftOf(question: RatedQuestion): Draft {
   return {
     percent: question.percentCorrect !== null ? String(question.percentCorrect) : "",
     level: own ? question.difficulty : null,
-    counts: Object.fromEntries(Object.entries(question.choiceCounts ?? {}).map(([id, value]) => [id, String(value)])),
   };
-}
-
-/** The counts typed for a question, as numbers (null where empty, NaN where invalid). */
-function parsedCounts(draft: Draft): Record<string, number | null> {
-  return Object.fromEntries(Object.entries(draft.counts).map(([id, text]) => [id, parseCount(text)]));
-}
-
-/** The counts to save: the valid ones typed, or null when none is. */
-function countsToSave(draft: Draft): Record<string, number> | null {
-  const entries = Object.entries(parsedCounts(draft)).filter((entry): entry is [string, number] => entry[1] !== null && !Number.isNaN(entry[1]));
-  return entries.length ? Object.fromEntries(entries) : null;
-}
-
-function sameCounts(a: Record<string, string>, b: Record<string, string>): boolean {
-  const ids = new Set([...Object.keys(a), ...Object.keys(b)]);
-  return [...ids].every((id) => (a[id] ?? "").trim() === (b[id] ?? "").trim());
 }
 
 /** The share typed, as a number, or null when empty. NaN when it isn't a valid share. */
@@ -49,7 +31,7 @@ function parsePercent(text: string): number | null {
   return Number.isFinite(value) && value >= 0 && value <= 100 ? value : Number.NaN;
 }
 
-const sameDraft = (a: Draft, b: Draft) => a.percent.trim() === b.percent.trim() && a.level === b.level && sameCounts(a.counts, b.counts);
+const sameDraft = (a: Draft, b: Draft) => a.percent.trim() === b.percent.trim() && a.level === b.level;
 
 const BASIS_TEXT: Record<"measured" | "rated" | "overridden" | "predicted", string> = {
   measured: "From student results",
@@ -89,12 +71,9 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const draft = (question: RatedQuestion): Draft =>
-    drafts[question.id] ?? saved.get(question.id) ?? { percent: "", level: null, counts: {} };
+    drafts[question.id] ?? saved.get(question.id) ?? { percent: "", level: null };
   const changed = exam.questions.filter((question) => !sameDraft(draft(question), saved.get(question.id)!));
-  const invalid = exam.questions.some(
-    (question) =>
-      Number.isNaN(parsePercent(draft(question).percent)) || Object.values(parsedCounts(draft(question))).some(Number.isNaN),
-  );
+  const invalid = exam.questions.some((question) => Number.isNaN(parsePercent(draft(question).percent)));
   const uploaded = exam.origin === "uploaded";
   const unrated = exam.questions.filter((question) => question.difficulty === null).length;
   const pending = pendingSuggestions(exam, draft);
@@ -123,7 +102,6 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
     setMessage(null);
     setDrafts((current) => ({
       ...current,
-      // Keeps any choice counts typed: accepting only sets the level.
       ...Object.fromEntries(pending.map((question) => [question.id, { ...draft(question), level: question.difficulty }])),
     }));
   }
@@ -136,8 +114,7 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
         const current = draft(question);
         const share = parsePercent(current.percent);
         // The level shown is sent with the share: the one the share suggests, or the professor's own choice.
-        const rating: QuestionRating = { questionId: question.id, percentCorrect: share, difficulty: current.level };
-        return question.choices ? { ...rating, choiceCounts: countsToSave(current) } : rating;
+        return { questionId: question.id, percentCorrect: share, difficulty: current.level };
       });
       const reply = await apiRequest<RatedExam>(`/api/rated-exams/${exam.id}/ratings`, { method: "PUT", body: { ratings } });
       onSaved(reply);
@@ -160,9 +137,6 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
         </p>
         <p className="mt-1">
           {LEVELS.map((level) => `${LEVEL_LABELS[level]}: ${LEVEL_RANGES[level]}`).join(" · ")}
-        </p>
-        <p className="mt-1">
-          Responses by choice are optional. ProfPilot flags wrong choices picked by under {RARELY_PICKED_PERCENT}% of students.
         </p>
         {!uploaded && pending.length > 0 && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -276,13 +250,6 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
                   {question.predictedDifficulty && basis !== "predicted" && ` · ProfPilot expected ${LEVEL_LABELS[question.predictedDifficulty]}`}
                 </p>
               </div>
-              {question.choices && (
-                <ChoiceCounts
-                  question={question}
-                  counts={current.counts}
-                  onChange={(counts) => setDraft(question, { ...current, counts })}
-                />
-              )}
             </li>
           );
         })}
@@ -307,74 +274,5 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
         </Badge>
       </div>
     </div>
-  );
-}
-
-type ChoiceCountsProps = {
-  question: RatedQuestion;
-  counts: Record<string, string>;
-  onChange: (counts: Record<string, string>) => void;
-};
-
-/**
- * How many students picked each choice of one multiple-choice question, each choice's share of the answers, and a
- * flag on a wrong choice almost nobody picked. For a question ProfPilot wrote, each wrong choice shows the student
- * error its writer meant it to catch, so the professor sees which errors students really make.
- */
-function ChoiceCounts({ question, counts, onChange }: ChoiceCountsProps) {
-  const choices = question.choices ?? [];
-  const shares = choiceShares(choices, Object.fromEntries(Object.entries(counts).map(([id, text]) => [id, parseCount(text)])));
-  return (
-    <fieldset className="min-w-0 border-t pt-3" aria-label="Responses by choice">
-      <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
-        <span className="font-semibold">Responses by choice</span>
-        <span className="text-muted-foreground">Count or %</span>
-      </div>
-      <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] items-start gap-x-4 gap-y-3">
-        {shares.map(({ choice, share, flag }) => {
-          const text = counts[choice.id] ?? "";
-          const bad = Number.isNaN(parseCount(text));
-          return (
-            <li key={choice.id} className="min-w-0 space-y-1 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="w-5 shrink-0 font-medium">{choice.id}</span>
-                <Input
-                  type="number"
-                  inputMode="decimal"
-                  min={0}
-                  step="any"
-                  className="min-w-0 max-w-24 flex-1"
-                  value={text}
-                  aria-label={`Students who picked choice ${choice.id} of question ${question.label}`}
-                  aria-invalid={bad}
-                  onChange={(event) => onChange({ ...counts, [choice.id]: event.target.value })}
-                />
-                {share !== null && <span className="shrink-0 text-muted-foreground tabular-nums">{formatShare(share)}</span>}
-              </div>
-              {(choice.text !== null || choice.correct) && (
-                <div className="flex flex-wrap items-start gap-1 break-words text-muted-foreground">
-                  {choice.text !== null && <span className="line-clamp-2" title={choice.text}>{choice.text}</span>}
-                  {choice.correct && <Badge variant="secondary" className="text-[10px]">Correct</Badge>}
-                </div>
-              )}
-              {choice.error && (
-                <p className="text-[11px] text-muted-foreground">Meant to catch: {choice.error}</p>
-              )}
-              {flag && (
-                <p className="flex items-start gap-1 text-[11px] text-amber-700 dark:text-amber-400">
-                  <TriangleAlert className="mt-0.5 size-3 shrink-0" />
-                  {flag === "rare_key"
-                    ? `Under ${RARELY_PICKED_PERCENT}% chose the answer marked correct: check the key.`
-                    : `Rarely picked distractor: under ${RARELY_PICKED_PERCENT}% of students chose it, so it does little work.`}
-                </p>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {shares.some(({ choice }) => Number.isNaN(parseCount(counts[choice.id] ?? ""))) && (
-        <p className="mt-1 text-[11px] text-destructive">Enter a number of students or a share, 0 or more.</p>
-      )}
-    </fieldset>
   );
 }
