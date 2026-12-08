@@ -1166,9 +1166,12 @@ class ExamGenerationService:
         # The questions being rewritten aren't questions to avoid repeating.
         written = [q["prompt"] for q in current if q["position"] not in numbers]
         sections = sorted(full.sections, key=lambda s: s["position"])
+        # Every batch's searches of the course material, prepared in one request rather than one per batch at once.
+        retrieval = DocumentRetrievalService(self.db, self.ai, self.usage)
+        await retrieval.prepare([query for batch in batches for query in self._search_queries(ctx, batch)])
 
         async def generate(batch: list[PlannedQuestion]) -> None:
-            questions, excerpts = await self._write_batch(ctx, plan, batch, written)
+            questions, excerpts = await self._write_batch(ctx, plan, batch, written, retrieval)
             refs = excerpt_ref_map(excerpts)
             for slot in batch:
                 content = next(content for number, content in questions if number == slot.number)
@@ -1227,23 +1230,34 @@ class ExamGenerationService:
                 await self.store.delete_question(twin["id"])
         return row
 
-    async def _write_batch(
-        self, ctx: GenerationContext, plan: ExamPlan, batch: list[PlannedQuestion], written: list[str]
-    ) -> tuple[list[tuple[int, QuestionContent]], list[Excerpt]]:
-        """Writes planned questions without their answer keys: (number, question as stored) pairs."""
-        framer = ctx.framer
-        retrieval = DocumentRetrievalService(self.db, self.ai, self.usage)
-        refs = [ref for slot in batch for ref in slot.knowledge_refs]
-        pages = [ref for slot in batch for ref in slot.source_pages]
+    @staticmethod
+    def _search_queries(ctx: GenerationContext, batch: list[PlannedQuestion]) -> list[str]:
+        """What each planned question's writer searches the course material for."""
         topics = topic_index(lecture_refs(ctx.documents, ctx.knowledge))
         slides = ctx.slides
         titles = {ref: first_line(slides.words(doc.id, page)) for ref, (doc, page) in slides.refs.items()}
-        queries = [
+        return [
             f"{slot.topic}. {slot.learning_objective}. {slot.professor_question} {slot.source_hint or ''} "
             + " ".join(topics[ref][1]["name"] for ref in slot.knowledge_refs if ref in topics)
             + " ".join(titles.get(ref, "") for ref in slot.source_pages)
             for slot in batch
         ]
+
+    async def _write_batch(
+        self,
+        ctx: GenerationContext,
+        plan: ExamPlan,
+        batch: list[PlannedQuestion],
+        written: list[str],
+        retrieval: DocumentRetrievalService | None = None,
+    ) -> tuple[list[tuple[int, QuestionContent]], list[Excerpt]]:
+        """Writes planned questions without their answer keys: (number, question as stored) pairs."""
+        framer = ctx.framer
+        retrieval = retrieval or DocumentRetrievalService(self.db, self.ai, self.usage)
+        refs = [ref for slot in batch for ref in slot.knowledge_refs]
+        pages = [ref for slot in batch for ref in slot.source_pages]
+        slides = ctx.slides
+        queries = self._search_queries(ctx, batch)
         # The questions' slides, as the writer will see them, and related material, at the same time.
         found, images = await asyncio.gather(
             retrieval.search(

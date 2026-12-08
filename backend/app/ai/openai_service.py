@@ -374,8 +374,11 @@ class OpenAIService:
 
     # -- Embeddings ------------------------------------------------------------
 
-    async def embed(self, texts: Sequence[str], *, usage: Usage | None = None) -> list[list[float]]:
-        """One vector per text, in order."""
+    async def embed(
+        self, texts: Sequence[str], *, usage: Usage | None = None, pauses: Sequence[float] | None = None
+    ) -> list[list[float]]:
+        """One vector per text, in order. `pauses`: how long a busy service is waited out (QUICK_PAUSES for a
+        request the caller can do without)."""
         vectors: list[list[float]] = []
         for batch in _batches(texts):
             try:
@@ -386,6 +389,7 @@ class OpenAIService:
                         input=batch,
                         dimensions=settings.embedding_dimensions,
                     ),
+                    pauses,
                 )
             except openai.OpenAIError as error:
                 raise _translate_error(error, "embeddings") from error
@@ -461,22 +465,27 @@ def _refusal_text(response: Any) -> str | None:
 # as long as OpenAI says, up to _MAX_BUSY_PAUSE), before a request fails: a per-minute limit clears
 # within a minute, so a long job never fails for a burst of requests.
 _BUSY_PAUSES = (10.0, 20.0, 40.0, 60.0, 60.0)
+# For a request a job can do without (a search of the course material): a short wait, then the job goes on.
+QUICK_PAUSES = (5.0, 10.0)
 _MAX_BUSY_PAUSE = 90.0
 # "Request too large for gpt-… on tokens per min (TPM): Limit 30000, Requested 45678."
 _TOO_LARGE = re.compile(r"Limit (\d+), Requested (\d+)")
+# Which limit was reached: "… on requests per day (RPD): Limit 200, Used 200, Requested 1."
+_LIMIT_KIND = re.compile(r"on (tokens|requests) per (min|day)\b")
 
 R = TypeVar("R")
 
 
-async def _patiently(purpose: str, call: Callable[[], Awaitable[R]]) -> R:
-    """An OpenAI request that waits out a busy service a few times before failing. It waits for its turn when
-    this server already has MAX_CONCURRENT_AI_REQUESTS in flight (a slot is held only while a request runs)."""
-    for attempt in range(len(_BUSY_PAUSES) + 1):
+async def _patiently(purpose: str, call: Callable[[], Awaitable[R]], pauses: Sequence[float] | None = None) -> R:
+    """An OpenAI request that waits out a busy service a few times (`pauses`, by default _BUSY_PAUSES) before
+    failing. It waits for its turn when this server already has MAX_CONCURRENT_AI_REQUESTS in flight (a slot is
+    held only while a request runs)."""
+    for attempt in range(len(_BUSY_PAUSES if pauses is None else pauses) + 1):
         try:
             async with ai_slot():
                 return await call()
         except openai.OpenAIError as error:
-            pause = _busy_pause(error, attempt)
+            pause = _busy_pause(error, attempt, pauses)
             if pause is None:
                 raise
             logger.info("%s: the AI service is busy; trying again in %.0f s", purpose, pause)
@@ -484,12 +493,25 @@ async def _patiently(purpose: str, call: Callable[[], Awaitable[R]]) -> R:
     raise AssertionError("unreachable")
 
 
-def _busy_pause(error: openai.OpenAIError, attempt: int) -> float | None:
-    """How long to wait before trying `error`'s request again, or None when waiting won't help."""
-    if attempt >= len(_BUSY_PAUSES):
+def _limit_kind(error: openai.OpenAIError) -> str | None:
+    """The limit a rate-limit error names, e.g. "requests per day" (None when it names none)."""
+    match = _LIMIT_KIND.search(str(getattr(error, "message", "") or ""))
+    return f"{match.group(1)} per {'minute' if match.group(2) == 'min' else 'day'}" if match else None
+
+
+def _busy_pause(error: openai.OpenAIError, attempt: int, pauses: Sequence[float] | None = None) -> float | None:
+    """How long to wait before trying `error`'s request again, or None when waiting won't help. `pauses`: the
+    waits allowed (by default _BUSY_PAUSES, up to as long as OpenAI asks, within _MAX_BUSY_PAUSE)."""
+    # A short wait stays short, whatever OpenAI asks for.
+    longest = _MAX_BUSY_PAUSE if pauses is None else max(pauses)
+    pauses = _BUSY_PAUSES if pauses is None else pauses
+    if attempt >= len(pauses):
         return None
     if isinstance(error, openai.RateLimitError):
         if getattr(error, "code", None) == "insufficient_quota" or _too_large(error):
+            return None
+        if (_limit_kind(error) or "").endswith("per day"):
+            # A daily limit doesn't clear within a job's wait.
             return None
     elif not (isinstance(error, openai.APIStatusError) and error.status_code >= 500):
         return None
@@ -498,7 +520,7 @@ def _busy_pause(error: openai.OpenAIError, attempt: int) -> float | None:
         after = float(headers.get("retry-after-ms") or 0) / 1000 or float(headers.get("retry-after") or 0)
     except ValueError:
         after = 0.0
-    return min(after, _MAX_BUSY_PAUSE) if after > 0 else _BUSY_PAUSES[attempt]
+    return min(after, longest) if after > 0 else pauses[attempt]
 
 
 def _too_large(error: openai.OpenAIError) -> tuple[int, int] | None:
@@ -528,7 +550,8 @@ def _translate_error(error: Exception, purpose: str) -> AppError:
                 "Raise the account's usage tier, or use fewer or shorter files.",
                 code="ai_request_too_large",
             )
-        logger.warning("%s: rate limited", purpose)
+        kind = _limit_kind(error)
+        logger.warning("%s: rate limited%s", purpose, f" ({kind})" if kind else "")
         return AIBusyError()
     if isinstance(error, openai.APITimeoutError):
         logger.warning("%s: timed out", purpose)

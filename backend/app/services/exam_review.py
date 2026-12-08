@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from operator import mul
 from typing import Any
 
-from app.ai.openai_service import OpenAIService, Usage
+from app.ai.openai_service import QUICK_PAUSES, OpenAIService, Usage
 from app.ai.prompts import reviewer_instructions
 from app.core.config import settings
 from app.core.errors import AppError
@@ -342,7 +342,7 @@ class ExamReviewService:
         previous = await self._previous_questions(ctx)
         texts = [row["prompt"][:2000] for row in [*questions, *previous]]
         try:
-            vectors = await self.ai.embed(texts, usage=self.usage)
+            vectors = await self.ai.embed(texts, usage=self.usage, pauses=QUICK_PAUSES)
         except AppError as error:
             logger.info("The questions couldn't be compared by meaning (%s)", error.code)
             return ""
