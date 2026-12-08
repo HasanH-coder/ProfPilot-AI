@@ -109,6 +109,28 @@ test("a finished interpretation stays on its progress card until its result has 
   await expect.element(screen.getByText("Write a 60-minute midterm on lectures 3 to 5.")).toBeVisible();
 });
 
+test("the improved prompt is shown while the interpretation is still writing it", async () => {
+  const draft = "Assessment objectives: Test optimisation.\nLecture coverage: Lectures 3 to 5.\nCoverage strategy: Sample";
+  vi.mocked(apiRequest).mockImplementation(async (path) => {
+    const url = String(path);
+    if (url.endsWith("/interpretation")) return { status: "none", staleReasons: [], spec: null, enhancedPrompt: null, inputs: {} };
+    if (url.endsWith("/ai-status")) {
+      return { runs: [{ id: "run-1", kind: "interpretation", status: "running", stage: "interpreting" }], exam: null, spec: { status: "none" } };
+    }
+    if (url.startsWith("/api/runs/")) return { id: "run-1", kind: "interpretation", status: "running", stage: "interpreting", draft };
+    return null;
+  });
+  const screen = await render(<PlanReview assessmentId="a1" />);
+
+  await expect.element(screen.getByText("Interpreting your request…")).toBeVisible();
+  await expect.element(screen.getByText(/Your improved prompt is being written below/)).toBeVisible();
+  await expect.element(screen.getByText("Lectures 3 to 5.")).toBeVisible();
+  await expect.element(screen.getByText(/Still being written/)).toBeVisible();
+  // Nothing can be edited or approved until it is finished.
+  expect(screen.getByRole("button", { name: "Edit instructions" }).query()).toBeNull();
+  expect(screen.getByRole("button", { name: "Next: go to plan" }).query()).toBeNull();
+});
+
 test("a ready plan isn't made again, and Next opens it", async () => {
   serve({ plan: "ready" });
   const screen = await render(<PlanReview assessmentId="a1" />);

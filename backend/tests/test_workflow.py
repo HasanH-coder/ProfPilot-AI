@@ -16,7 +16,7 @@ import zipfile
 from pypdf import PdfReader
 
 from tests.helpers import auth, wait_for_run
-from tests.seed import seed_assessment, seed_course, seed_document
+from tests.seed import seed_assessment, seed_course, seed_course_source, seed_document
 
 A_SETTINGS = {
     "duration_minutes": 90,
@@ -229,6 +229,29 @@ def test_scenario_d_prompt_improvement_uses_everything(api, supabase, db_a, ai):
     assert len(ai.calls_for("synthesize_lecture")) == 1
     new_texts = ai.embedded_texts[embedded:]
     assert all("Gradient descent updates parameters" not in text for text in new_texts)  # only queries embedded
+
+
+def test_a_new_assessment_reuses_the_analysis_of_the_same_previous_exams(api, supabase, db_a, ai):
+    course = run(seed_course(db_a))
+    shared = run(seed_course_source(supabase, db_a, course["id"], name="Midterm 2025.pdf"))
+    run(db_a.update("documents", {"category": "previous_exam"}, filters=[("id", "eq", shared["id"])]))
+    # A rated previous exam of the course: every assessment written from the course's ratings reads it.
+    rated = run(db_a.insert("rated_exams", {"course_id": course["id"], "origin": "uploaded", "document_id": shared["id"],
+                                            "title": "Midterm 2025"}))[0]  # fmt: skip
+    run(db_a.insert("rated_questions", {"rated_exam_id": rated["id"], "position": 1, "label": "1", "prompt": "Define a gradient.",
+                                        "percent_correct": 60, "difficulty": "medium", "basis": "measured"}))  # fmt: skip
+    assessments = [run(seed_assessment(db_a, course_id=course["id"], **A_SETTINGS)) for _ in range(2)]
+    for assessment in assessments:
+        run(seed_document(supabase, db_a, assessment["id"]))
+        interpret_and_approve(api, assessment["id"])
+
+    # The second assessment reads the same previous exam: its analysis is reused, not paid for again.
+    assert len(ai.calls_for("analyze_previous_exams")) == 1
+    profiles = {row["exam_project_id"]: row for row in supabase.tables["assessment_style_profiles"]}
+    first, second = (profiles[assessment["id"]] for assessment in assessments)
+    assert first["profile"] == second["profile"] and first["source_hash"] == second["source_hash"]
+    assert second["source_document_ids"] == [shared["id"]]
+    assert "PREVIOUS-EXAM STYLE" in ai.calls_for("interpret_assessment")[1]["input"]
 
 
 def test_a_changed_setup_makes_the_approved_spec_stale(api, supabase, db_a):

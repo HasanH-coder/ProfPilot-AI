@@ -12,6 +12,7 @@ are applied again in code, so the AI can never change them.
 
 import asyncio
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -83,6 +84,62 @@ def stale_reasons(record: AssessmentRecord, documents: list[DocumentRecord]) -> 
     elif current_ready - used_ready:
         reasons.append("A file that couldn't be read before is now available.")
     return list(dict.fromkeys(reasons))
+
+
+# The interpretation's reply begins with the improved prompt (InterpretationOutput's first field).
+_PROMPT_OPENS = re.compile(r'\s*\{\s*"enhanced_prompt"\s*:\s*"')
+# Characters of new reply text before a draft is read again: the page polls every 1.5 s anyway.
+_DRAFT_STEP = 120
+
+
+def partial_prompt(text: str) -> tuple[str, bool] | None:
+    """The improved prompt in an interpretation still being written (a JSON prefix), and whether it is
+    complete; None before it begins. An escape cut off at the end waits for the next text."""
+    opened = _PROMPT_OPENS.match(text)
+    if not opened:
+        return None
+    body = text[opened.end() :]
+    index = safe = 0
+    complete = False
+    while index < len(body):
+        if body[index] == '"':
+            complete = True
+            break
+        if body[index] == "\\":
+            step = 6 if body[index + 1 : index + 2] == "u" else 2
+            if index + step > len(body):
+                break
+            index += step
+        else:
+            index += 1
+        safe = index
+    try:
+        return json.loads(f'"{body[:safe]}"', strict=False), complete
+    except ValueError:
+        return None
+
+
+class PromptDraft:
+    """Shows the improved prompt with the job's progress while the interpretation is still writing it: the
+    professor can read it a minute or more before the structured spec that follows it is finished."""
+
+    def __init__(self, run: RunContext) -> None:
+        self.run = run
+        self.read = 0
+        self.complete = False
+
+    async def feed(self, text: str) -> None:
+        if len(text) < self.read:  # the reply started over (a retry): follow the new one
+            self.read, self.complete = 0, False
+        if self.complete or len(text) - self.read < _DRAFT_STEP:
+            return
+        self.read = len(text)
+        found = partial_prompt(text)
+        if found is None:
+            return
+        prompt, self.complete = found
+        if prompt.strip():
+            self.run.show_draft(prompt)
 
 
 class PromptInterpreterService:
@@ -168,6 +225,7 @@ class PromptInterpreterService:
             validate=lambda result: _interpretation_problems(result, record),
             usage=self.usage,
             cache_key=framer.cache_key("interpret"),
+            on_text=PromptDraft(run).feed if run else None,
         )
         spec = apply_professor_settings(output.exam_spec, record)
         failed = [doc for doc in documents if doc.processing_status == "failed"]

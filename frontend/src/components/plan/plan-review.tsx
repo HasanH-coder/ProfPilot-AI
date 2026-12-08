@@ -164,8 +164,27 @@ export function PlanReview({ assessmentId }: PlanReviewProps) {
   if (!interpretation || !status) return <PlanSkeleton />;
 
   if (pending) {
+    const draft = run?.draft?.trim();
     return (
-      <JobProgress run={run} startingLabel="Interpreting your request…" />
+      <div className="flex flex-col gap-10">
+        <JobProgress
+          run={run}
+          startingLabel="Interpreting your request…"
+          note={
+            draft
+              ? "Your improved prompt is being written below. The rest of the plan follows it; you can edit the prompt once it's done."
+              : undefined
+          }
+        />
+        {draft && (
+          <ReviewSection
+            title="AI-enhanced instructions"
+            description="Still being written. Read it now; it appears here as ProfPilot writes it."
+          >
+            <BriefText text={draft} />
+          </ReviewSection>
+        )}
+      </div>
     );
   }
 

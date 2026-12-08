@@ -14,6 +14,8 @@ export type Run = {
   errorMessage: string | null;
   startedAt: string | null;
   finishedAt: string | null;
+  /** What the job has written so far, while it runs (the improved prompt, as it is written). */
+  draft?: string | null;
 };
 
 export type StartedRun = { run: Run; examId?: string | null };
