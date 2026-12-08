@@ -15,7 +15,7 @@ import pytest
 from app.ai.openai_service import OpenAIService, Usage, gather_limited
 from app.ai.pricing import estimate_cost
 from app.ai.prompts import DataFramer
-from app.domain.item_flaws import arrange_choices, mcq_flaws, position_counts
+from app.domain.item_flaws import answer_positions, arrange_choices, mcq_flaws, position_counts
 from app.schemas.ai import AnswerKeyBatch, ChoiceOut, QuestionContent, QuestionKey, VariantBatch, VersionVariant
 from app.services.answer_keys import internal_text_problems
 from app.services.exam_generation import keep_last_copies, variant_problems
@@ -117,13 +117,51 @@ def test_questions_are_written_with_their_choices_arranged(api, supabase, db_a, 
     seen = []
     original = item_flaws.arrange_choices
 
-    def spy(content, rng=None):
-        seen.append(content.type)
-        return original(content, rng)
+    def spy(content, rng=None, target=None):
+        seen.append((content.type, target))
+        return original(content, rng, target)
 
     monkeypatch.setattr("app.services.exam_generation.arrange_choices", spy)
     ready_exam(api, supabase, db_a, keys=False, number_of_versions=2)
-    assert "mcq" in seen
+    # Every multiple-choice question, in every version, is given its place in the exam's spread of answers.
+    assert ("mcq", None) not in seen and any(kind == "mcq" for kind, _ in seen)
+
+
+# -- An exam's answers spread evenly over the letters --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("count, choices", [(20, 5), (22, 5), (7, 4), (3, 4), (1, 5)])
+def test_an_exams_answers_are_planned_evenly_over_the_letters(count, choices):
+    positions = answer_positions(count, choices, "assessment:A")
+    assert len(positions) == count and set(positions) <= set(range(choices))
+    counts = Counter(positions)
+    assert max(counts.values()) - min(counts.get(p, 0) for p in range(choices) if count >= choices or p in counts) <= 1
+    assert not any(positions[i] == positions[i - 1] == positions[i - 2] for i in range(2, count))
+    assert answer_positions(count, choices, "assessment:A") == positions  # the same plan every time
+
+
+def test_each_version_spreads_its_answers_in_its_own_order():
+    assert answer_positions(20, 5, "assessment:A") != answer_positions(20, 5, "assessment:B")
+
+
+def test_the_intended_answer_goes_where_the_plan_puts_it():
+    texts = ["wrong one", "the intended answer", "wrong two", "wrong three", "wrong four"]
+    for target in range(5):
+        content = mcq("Which loss suits this classifier?", texts).model_copy(update={"intended_answer": "the intended answer"})
+        arranged = arrange_choices(content, target=target)
+        assert [c.text for c in arranged.choices].index("the intended answer") == target
+        assert sorted(c.text for c in arranged.choices) == sorted(texts) and [c.id for c in arranged.choices] == list("ABCDE")
+
+
+def test_a_question_whose_choices_keep_an_order_ignores_the_plan():
+    numbers = mcq("What is the loss?", ["0.69", "0.11", "2.30", "1.20"]).model_copy(update={"intended_answer": "2.30"})
+    assert [c.text for c in arrange_choices(numbers, target=0).choices] == ["0.11", "0.69", "1.20", "2.30"]
+    # "Cannot be determined" stays last even when it is the answer and the plan says otherwise.
+    unknown = mcq("z?", ["a", "b", "Cannot be determined", "c"]).model_copy(update={"intended_answer": "Cannot be determined"})
+    assert arrange_choices(unknown, target=0).choices[-1].text == "Cannot be determined"
+    # Without a known intended answer the choices are only shuffled.
+    plain = mcq("Which?", ["one", "two", "three", "four"])
+    assert arrange_choices(plain, target=2) == arrange_choices(plain)
 
 
 # -- Item-writing flaws -----------------------------------------------------------------------------------------

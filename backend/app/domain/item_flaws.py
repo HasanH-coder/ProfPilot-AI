@@ -5,8 +5,9 @@ Two jobs, both without AI:
 - `arrange_choices`: the order of the choices of a multiple-choice question the AI has just written (before
   its key exists). Language models put the correct answer in the middle positions far more often than
   chance (in ProfPilot's own exams: A 15%, B 29%, C 35%, D 21%), which a test-wise student can exploit.
-  Shuffling the choices makes every position equally likely. Numeric choices go in increasing order instead
-  (the usual item-writing advice), and choices that refer to one another ("all of the above", "A and B",
+  Shuffling the choices makes every position equally likely, and `answer_positions` spreads an exam's
+  intended answers evenly over the letters, so no letter holds most of them by chance. Numeric choices go in
+  increasing order instead (the usual item-writing advice), and choices that refer to one another ("all of the above", "A and B",
   "I and II") keep the order the writer gave them. So do choices with a natural reading order: "True" before
   "False", and a scale ("Increases a lot", "Increases a little", "Stays the same"). "Cannot be determined"
   and the like go last.
@@ -96,9 +97,34 @@ def _rng(content: QuestionContent) -> random.Random:
     return random.Random(seed.digest())
 
 
-def arrange_choices(content: QuestionContent, rng: random.Random | None = None) -> QuestionContent:
+def answer_positions(count: int, choices: int, seed: str) -> list[int]:
+    """Where the correct choice goes in each of an exam's `count` multiple-choice questions, by position
+    (0 = A): every position equally often (as near as the count allows), in an order that depends only on
+    the seed, never three questions running on the same one.
+
+    Shuffling each question on its own makes every position equally likely, but a 20-question exam can still
+    come out with most of its answers on one or two letters, which a student guessing one letter exploits.
+    """
+    if count <= 0 or choices < 2:
+        return []
+    rng = random.Random(hashlib.sha256(seed.encode()).digest())
+    letters = list(range(choices))
+    rng.shuffle(letters)  # which positions get the extra questions when the count doesn't divide evenly
+    positions = [letters[index % choices] for index in range(count)]
+    rng.shuffle(positions)
+    for index in range(2, count):
+        if positions[index] == positions[index - 1] == positions[index - 2]:
+            other = next((later for later in range(index + 1, count) if positions[later] != positions[index]), None)
+            if other is not None:
+                positions[index], positions[other] = positions[other], positions[index]
+    return positions
+
+
+def arrange_choices(content: QuestionContent, rng: random.Random | None = None, target: int | None = None) -> QuestionContent:
     """The question with its choices in a fair order (see the module docstring). Only a question without
-    an answer key is rearranged: a key's text may name a choice by its letter."""
+    an answer key is rearranged: a key's text may name a choice by its letter. With a `target` (from
+    answer_positions), a shuffled question's intended answer goes to that position, so the exam's answers are
+    spread evenly over the letters; a question whose choices keep or follow an order is left as it is."""
     choices = content.choices or []
     if content.type != "mcq" or len(choices) < 2 or content.correct_choice:
         return content
@@ -117,6 +143,10 @@ def arrange_choices(content: QuestionContent, rng: random.Random | None = None) 
             rest.sort(key=lambda index: numbers[index][0])  # type: ignore[index]
         else:
             (rng or _rng(content)).shuffle(rest)
+            intended = next((index for index in rest if texts[index] == content.intended_answer), None)
+            if target is not None and intended is not None and 0 <= target < len(rest):
+                rest.remove(intended)
+                rest.insert(target, intended)
         order = rest + last
     ids = [choice.id for choice in choices]
     arranged = content.model_copy(deep=True)

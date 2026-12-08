@@ -45,7 +45,7 @@ from app.db.supabase import Database
 from app.domain import distribution
 from app.domain.calibration import Calibration, render_calibration, render_level_definitions
 from app.domain.exam_style import StyleNumbers, length_problems, mix_problems, style_numbers, type_problems
-from app.domain.item_flaws import arrange_choices
+from app.domain.item_flaws import answer_positions, arrange_choices
 from app.domain.setup import BLOOM_PRESETS
 from app.schemas.ai import (
     COGNITIVE_LEVELS,
@@ -1065,6 +1065,12 @@ def render_sections(sections: list[tuple[str, str | None]], framer: DataFramer) 
     )
 
 
+def answer_targets(numbers: list[int], ctx: "GenerationContext", label: str) -> dict[int, int]:
+    """Where each multiple-choice question of a version (by number) puts its answer: an even spread over the
+    letters, the same for the version whichever of its questions are being written (see answer_positions)."""
+    return dict(zip(numbers, answer_positions(len(numbers), ctx.mcq_choices, f"{ctx.record.id}:{label}"), strict=True))
+
+
 def as_content(question: QuestionContent | QuestionDraft) -> QuestionContent:
     """A written question as stored: with its answer key, or (written without one) with empty key fields."""
     return normalize_content(question) if isinstance(question, QuestionContent) else draft_to_content(question)
@@ -1436,8 +1442,12 @@ class ExamGenerationService:
             validate=check,
             usage=self.usage,
         )
-        # The choices are put in a fair order in code: the writer's own order favours the middle positions.
-        return [(q.number, arrange_choices(as_content(q))) for q in batch_result.questions], excerpts
+        # The choices are put in a fair order in code: the writer's own order favours the middle positions, and
+        # each question's answer goes to its place in a plan that spreads the exam's answers over the letters.
+        targets = answer_targets([slot.number for slot in plan.questions if slot.type == "mcq"], ctx, "A")
+        return [
+            (q.number, arrange_choices(as_content(q), target=targets.get(q.number))) for q in batch_result.questions
+        ], excerpts
 
     async def create_missing_variants(self, ctx: GenerationContext, exam_id: str) -> None:
         """Gives every other version an equivalent of each question it is missing."""
@@ -1522,7 +1532,14 @@ class ExamGenerationService:
             ),
             usage=self.usage,
         )
-        return [(sources[v.source_number], arrange_choices(as_content(v.question))) for v in result.variants]
+        # Each version spreads its answers over the letters in its own order.
+        targets = answer_targets(
+            [n for n, q in enumerate(full.version_questions(source_version["id"]), start=1) if q["type"] == "mcq"], ctx, label
+        )
+        return [
+            (sources[v.source_number], arrange_choices(as_content(v.question), target=targets.get(v.source_number)))
+            for v in result.variants
+        ]
 
     async def _fail(self, exam_id: str, message: str) -> None:
         try:
