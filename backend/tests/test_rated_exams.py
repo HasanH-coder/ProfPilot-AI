@@ -71,6 +71,18 @@ def test_a_saved_previous_exam_is_listed_for_rating_once(api, ai, db_a):
     assert len(ai.calls_for("list_previous_exam_questions")) == 1
 
 
+def test_a_saved_question_keeps_the_full_text_and_line_breaks_for_preview(api, ai, db_a):
+    course = run(seed_course(db_a))
+    document = seed_previous_exam(db_a, course["id"])
+    prompt = "Read the scenario: " + "Consider the evidence in the table. " * 50 + "\n\nA) First\nB) Second"
+    listing(ai, [QUESTIONS[2].model_copy(update={"prompt": prompt})])
+
+    response = create(api, document["id"])
+
+    assert response.status_code == 201
+    assert response.json()["questions"][0]["prompt"] == prompt
+
+
 def test_the_share_of_students_decides_the_level(api, ai, db_a):
     course = run(seed_course(db_a))
     document = seed_previous_exam(db_a, course["id"])
