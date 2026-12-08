@@ -43,7 +43,7 @@ WRITER_IMAGES = 12
 REVIEW_IMAGES = 16
 # Text a slide's extracted words can't be trusted with (superscripts and fractions are lost): Greek
 # letters, superscripts and subscripts, mathematical operators and letters.
-_MATH = re.compile("[±²³¹×÷Ͱ-Ͽ⁰-₟∀-⋿⨀-⫿\U0001d400-\U0001d7ff]")
+_MATH = re.compile("[\u00b1\u00b2\u00b3\u00b9\u00d7\u00f7\u0370-\u03ff\u2070-\u209f\u2200-\u22ff\u2a00-\u2aff\U0001d400-\U0001d7ff]")
 # A page that draws this many more shapes and images than a lecture's plain pages (its template)
 # shows a diagram, a table or a typeset formula.
 _DRAWN_MARGIN = 8
