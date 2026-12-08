@@ -11,9 +11,9 @@ import logging
 import re
 from dataclasses import dataclass
 
-from app.ai.openai_service import OpenAIService, Usage
+from app.ai.openai_service import QUICK_PAUSES, OpenAIService, Usage
 from app.ai.prompts import DataFramer
-from app.core.errors import AppError
+from app.core.errors import AIServiceError, AppError
 from app.db.supabase import Database
 from app.services.document_ingestion import vector_literal
 
@@ -51,11 +51,39 @@ class Excerpt:
         return self.document_id == document_id and first is not None and first <= page <= (last or first)
 
 
+def _clean(queries: list[str]) -> list[str]:
+    return [query.strip()[:4000] for query in queries if query and query.strip()]
+
+
 class DocumentRetrievalService:
     def __init__(self, db: Database, ai: OpenAIService, usage: Usage | None = None) -> None:
         self.db = db
         self.ai = ai
         self.usage = usage or Usage()
+        # Query vectors already made (prepare(), earlier searches), by query text.
+        self._vectors: dict[str, list[float]] = {}
+        # Set when the meaning search couldn't be done: the rest of this job searches by words only, at once.
+        self._meaning_unavailable = False
+
+    async def prepare(self, queries: list[str]) -> None:
+        """Makes the vectors of every query a job will search for in one request, so its searches (several at once)
+        don't each send their own. Nothing is lost when it fails: the searches then go by words only."""
+        await self._query_vectors(_clean(queries))
+
+    async def _query_vectors(self, queries: list[str]) -> list[list[float]] | None:
+        """The queries' vectors, or None when they can't be made now (the AI service is busy or unavailable)."""
+        missing = list(dict.fromkeys(query for query in queries if query not in self._vectors))
+        if missing and not self._meaning_unavailable:
+            try:
+                made = await self.ai.embed(missing, usage=self.usage, pauses=QUICK_PAUSES)
+            except AIServiceError as error:
+                logger.warning("Searching the course material by words only: meaning search unavailable (%s)", error.code)
+                self._meaning_unavailable = True
+            else:
+                self._vectors.update(zip(missing, made, strict=True))
+        if any(query not in self._vectors for query in queries):
+            return None
+        return [self._vectors[query] for query in queries]
 
     async def search(
         self,
@@ -73,13 +101,14 @@ class DocumentRetrievalService:
 
         Hybrid: the chunks closest in meaning (embeddings), and the slides that contain the queries'
         words (full-text search over every slide's words), merged by reciprocal rank.
-        A page already inside a chosen chunk lifts that chunk instead of repeating it.
+        A page already inside a chosen chunk lifts that chunk instead of repeating it. When the AI service can't
+        make the queries' vectors (busy, rate limited), the word search alone is used, rather than failing the job.
         """
-        queries = [query.strip()[:4000] for query in queries if query and query.strip()]
+        queries = _clean(queries)
         if not queries:
             return []
         self.usage.retrievals += 1
-        vectors = await self.ai.embed(queries, usage=self.usage)
+        vectors = await self._query_vectors(queries) or []
         # One similarity search and one word search per query, all at once (each a read as the professor).
         searches = [
             self.db.rpc(

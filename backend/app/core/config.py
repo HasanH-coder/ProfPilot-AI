@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     # OpenAI requests this server makes at once, for everyone together; the others wait their turn.
     max_concurrent_ai_requests: int = Field(default=32, ge=1)
 
+    # --- Logs ------------------------------------------------------------------------
+    # A file that also gets ProfPilot's own log lines (each AI call's model, tokens and seconds, each job's
+    # outcome; never prompts, files or answers), e.g. "logs/profpilot.log". Unset: the console only.
+    log_file: str | None = None
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
