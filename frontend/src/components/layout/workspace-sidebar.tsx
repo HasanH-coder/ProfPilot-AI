@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, ClipboardCheck, FolderOpen, House, Settings, Sparkles } from "lucide-react";
+import { BookOpen, ClipboardCheck, FolderOpen, House, Presentation, Settings, Sparkles } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -20,6 +20,7 @@ const NAV_ITEMS = [
     label: "Assessments",
     icon: ClipboardCheck,
   },
+  { href: "/workspace/powerpoint", label: "PowerPoint Generator", icon: Presentation },
 ];
 
 type WorkspaceSidebarProps = {

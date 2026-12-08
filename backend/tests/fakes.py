@@ -65,9 +65,17 @@ OWNED = {
     "rated_exams",
     "rated_questions",
     "course_level_definitions",
+    "presentations",
+    "presentation_revisions",
+    "presentation_jobs",
+    "presentation_assets",
+    "presentation_proposals",
+    "presentation_feedback",
+    "presentation_usage",
 }
 
 DEFAULTS: dict[str, dict[str, Any]] = {
+    "presentation_jobs": {"checkpoint": {}, "lease": None, "progress": 0, "stage": "Queued", "warnings": [], "error": None},
     "courses": {"name": None, "description": None},
     "exam_projects": {
         "status": "draft",
@@ -178,6 +186,7 @@ PARENTS = {
     "version_id": "exam_versions",
     "section_id": "exam_sections",
     "figure_document_id": "documents",
+    "presentation_id": "presentations",
 }
 
 SETUP_COLUMNS = (
@@ -198,6 +207,10 @@ SETUP_COLUMNS = (
 
 # table -> [(child table, foreign key column, "cascade" | "set null")]
 CASCADES = {
+    "presentations": [
+        (table, "presentation_id", "cascade")
+        for table in ("presentation_revisions", "presentation_jobs", "presentation_proposals", "presentation_feedback")
+    ],
     "exam_projects": [
         ("assessment_documents", "exam_project_id", "cascade"),
         ("documents", "exam_project_id", "cascade"),
@@ -245,6 +258,8 @@ class FakeDatabase:
 
     def _visible(self, table: str) -> list[dict[str, Any]]:
         rows = self.supabase.tables[table]
+        if table == "presentation_profiles":
+            return [row for row in rows if row.get("id") == self.professor_id]
         if table in OWNED:
             return [row for row in rows if row.get("professor_id") == self.professor_id]
         return rows
@@ -293,9 +308,13 @@ class FakeDatabase:
                 row.setdefault("slot_id", str(uuid.uuid4()))
             self._check_parents(table, row)
             self._before_insert(table, row)
+            if table == "presentations":
+                self._index_deck(row)
             self._check_constraints(table, row)
             self.supabase.tables[table].append(row)
             self._after_insert(table, row)
+            if table == "presentations":
+                await self._capture_deck(row)
             created.append(self._project(table, row, columns))
         return created
 
@@ -310,11 +329,17 @@ class FakeDatabase:
             self._check_parents(table, candidate, changed=set(values))
             if table == "exam_projects":
                 _stale_trigger(row, candidate)
+            if table == "presentations":
+                self._index_deck(candidate)
+                if candidate["revision"] != row["revision"] + 1:
+                    raise InvalidInputError("Invalid revision sequence.")
             if "updated_at" in row:
                 candidate["updated_at"] = _now()
             self._check_constraints(table, candidate, replacing=row)
             row.clear()
             row.update(candidate)
+            if table == "presentations":
+                await self._capture_deck(row)
             updated.append(self._project(table, row, columns))
         return updated
 
@@ -328,6 +353,26 @@ class FakeDatabase:
 
     async def rpc(self, function, params):
         self.supabase.rpc_calls.append(function)
+        if function == "save_presentation_profile":
+            row = next(iter(self._visible("presentation_profiles")), None)
+            if row is None:
+                await self.insert("presentation_profiles", {"id": self.professor_id, "preferences": params["profile"]})
+            else:
+                row["preferences"] = copy.deepcopy(params["profile"])
+            return params["profile"]
+        if function == "finish_presentation_job":
+            row = self._owned("presentation_jobs", params["job_id"])
+            if not row or row["status"] != "running" or row["lease"] != params["worker_lease"]:
+                return False
+            result = await self.update(
+                "presentations",
+                {"deck": params["finished_deck"], "change_kind": "generation"},
+                filters=[("id", "eq", row["presentation_id"]), ("revision", "eq", row["base_revision"])],
+            )
+            if not result:
+                return False
+            row.update(status="complete", stage="Ready to export", progress=100, checkpoint={})
+            return True
         if function == "match_document_chunks":
             query = _vector(params["p_query_embedding"])
             scored = []
@@ -388,6 +433,34 @@ class FakeDatabase:
         if not path.startswith(f"{self.professor_id}/") or path not in self.supabase.storage:
             raise NotFoundError("This file couldn't be found.")
         return self.supabase.storage[path]
+
+    async def upload(self, bucket, path, data, content_type):
+        if not path.startswith(f"{self.professor_id}/"):
+            raise NotFoundError()
+        if path in self.supabase.storage:
+            raise ConflictError()
+        self.supabase.storage[path] = data
+
+    async def remove_object(self, bucket, path):
+        if not path.startswith(f"{self.professor_id}/"):
+            raise NotFoundError()
+        self.supabase.storage.pop(path, None)
+
+    @staticmethod
+    def _index_deck(row):
+        deck = row["deck"]
+        row.update(title=deck["title"], course=deck["course"], revision=deck["revision"], slide_count=len(deck["slides"]))
+
+    async def _capture_deck(self, row):
+        await self.insert(
+            "presentation_revisions",
+            {
+                "presentation_id": row["id"],
+                "revision": row["revision"],
+                "deck": row["deck"],
+                "change_kind": row["change_kind"],
+            },
+        )
 
     # -- Imitated Postgres behaviour ------------------------------------------------------------
 

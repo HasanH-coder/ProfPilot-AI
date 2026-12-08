@@ -51,6 +51,20 @@ class Settings(BaseSettings):
     openai_timeout_seconds: float = 600.0
     openai_max_retries: int = 2
 
+    ppt_text_model: str = ""
+    ppt_vision_model: str = ""
+    ppt_image_model: str = "gpt-image-2.6-sunburst"
+    ppt_enable_image_generation: bool = True
+    ppt_enable_online_image_search: bool = False
+    ppt_max_slides: int = Field(default=100, ge=1, le=100)
+    ppt_batch_size: int = Field(default=5, ge=1, le=10)
+    ppt_workers: int = Field(default=3, ge=1, le=12)
+    ppt_queue_size: int = Field(default=50, ge=1)
+    ppt_max_qa_iterations: int = Field(default=1, ge=0, le=2)
+    ppt_renderer_path: str = ""
+    ppt_soffice: str = ""
+    ppt_pricing_json: str = ""
+
     # --- Limits -------------------------------------------------------------
     max_extracted_characters: int = 2_000_000
     max_ocr_pages: int = 30

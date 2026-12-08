@@ -10,6 +10,7 @@ test("Sources is available in the sidebar", async () => {
   const screen = await render(<WorkspaceSidebar professor={professor} />);
   const nav = screen.getByRole("navigation", { name: "Workspace" });
   await expect.element(nav.getByRole("link", { name: "Assessments" })).toBeVisible();
+  await expect.element(nav.getByRole("link", { name: "PowerPoint Generator" })).toHaveAttribute("href", "/workspace/powerpoint");
   await expect.element(nav.getByRole("link", { name: "Sources" })).toHaveAttribute("href", "/workspace/sources");
 });
 

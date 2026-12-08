@@ -7,6 +7,8 @@ logged, or included in an error message.
 """
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import re
@@ -130,6 +132,68 @@ class OpenAIService:
         return self._client
 
     # -- Structured output -----------------------------------------------------
+
+    async def presentation_image(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        size: str,
+        quality: Literal["medium", "high"] = "medium",
+        on_preview: Callable[[str], Awaitable[None]] | None = None,
+    ) -> tuple[bytes, dict[str, int]]:
+        """Generate one image using the same server credentials and provider controls."""
+        purpose = "presentation_image"
+        try:
+            client = self.client.with_options(timeout=150, max_retries=1)
+
+            async def generate():
+                return await client.images.generate(model=model, prompt=prompt, n=1, size=size, quality=quality)
+
+            data = usage = None
+            if on_preview:
+                try:
+                    async with ai_slot():
+                        stream = await client.images.generate(
+                            model=model,
+                            prompt=prompt,
+                            n=1,
+                            size=size,
+                            quality=quality,
+                            stream=True,
+                            partial_images=2,
+                        )
+                        async with stream:
+                            async for event in stream:
+                                if event.type == "image_generation.partial_image" and len(event.b64_json) <= 4_000_000:
+                                    await on_preview(f"data:image/{event.output_format};base64,{event.b64_json}")
+                                elif event.type == "image_generation.completed":
+                                    data, usage = event.b64_json, event.usage
+                except openai.BadRequestError as error:
+                    if getattr(error, "param", None) not in ("stream", "partial_images"):
+                        raise
+                    on_preview = None
+            if not on_preview:
+                result = await _patiently(purpose, generate)
+                data = getattr(result.data[0], "b64_json", None) if result.data else None
+                usage = getattr(result, "usage", None)
+            if not data:
+                raise AIServiceError("The image provider returned no image.")
+            return base64.b64decode(data, validate=True), {
+                "input_tokens": _count(usage, "input_tokens"),
+                "output_tokens": _count(usage, "output_tokens"),
+                "cached_input_tokens": _count(getattr(usage, "input_tokens_details", None), "cached_tokens"),
+            }
+        except openai.OpenAIError as error:
+            if getattr(error, "param", None) == "model" or isinstance(error, openai.NotFoundError):
+                raise AIServiceError(
+                    "The configured image model isn't available to this OpenAI project. "
+                    "Upload an image or ask your administrator to update the image model.",
+                    code="image_model_unavailable",
+                ) from error
+            raise _translate_error(error, purpose) from error
+        except (binascii.Error, ValueError) as error:
+            raise AIServiceError("The image provider returned an unreadable image.") from error
 
     async def parse(
         self,
