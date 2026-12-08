@@ -116,6 +116,9 @@ logger = logging.getLogger("profpilot.generation")
 
 _BATCH_SIZE = 4
 _PLAN_TOLERANCE = 6.0  # percentage points
+# A Bloom's-level share this close to its target is shown as a warning: asking the model to revise the
+# whole plan (minutes at high effort) for a level or two is not worth the wait. Further off, it is revised.
+_BLOOM_REVISE_TOLERANCE = 15.0  # percentage points
 # A section's title and instructions are printed for students. These show they were written for someone
 # else: question numbers or marks (each question shows its own, and the order can change), or notes about
 # the writer or the app. Kept narrow, so a case about a loan application or quartiles (Q1) still passes.
@@ -511,6 +514,47 @@ def interleave_plan(plan: ExamPlan, document_names: list[str], fixed: AbstractSe
 # =============================================================================
 
 
+@dataclass
+class PlanCheck:
+    """What a plan gets wrong. `hard`: it can't be used as it is (the model must fix it). `revise`: the
+    professor's main targets missed, worth one revision of the plan. `notes`: smaller misses, shown to the
+    professor as warnings without another model call."""
+
+    hard: list[str] = field(default_factory=list)
+    revise: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def _id_key(ref: str) -> str:
+    return "".join(ref.split()).lower()
+
+
+def tidy_plan_refs(plan: ExamPlan, knowledge_refs: set[str] | None, slides: SlideIndex | None) -> list[str]:
+    """Mends the slide and topic ids a plan cites, in code: an id written with other capitals or spaces is
+    matched to the real one, and an id that doesn't exist is dropped. One mistyped id among dozens never
+    costs a rewrite of the whole plan; a question left citing no slide is still a problem for the model.
+    Returns the ids dropped."""
+    topics = {_id_key(ref): ref for ref in knowledge_refs or ()}
+    pages = {_id_key(ref): ref for ref in slides.refs} if slides else {}
+    dropped: list[str] = []
+
+    def mend(refs: list[str], known: dict[str, str]) -> list[str]:
+        kept: list[str] = []
+        for ref in refs:
+            real = known.get(_id_key(ref))
+            if real is None:
+                dropped.append(ref)
+            elif real not in kept:
+                kept.append(real)
+        return kept
+
+    for question in plan.questions:
+        question.knowledge_refs = mend(question.knowledge_refs, topics)
+        if slides:
+            question.source_pages = mend(question.source_pages, pages)
+    return dropped
+
+
 def plan_problems(
     plan: ExamPlan,
     spec: ExamSpec,
@@ -520,17 +564,31 @@ def plan_problems(
     *,
     style: StyleNumbers | None = None,
 ) -> tuple[list[str], list[str]]:
-    """(structural problems, softer target misses) for a plan. `knowledge_refs`: the topic ids it may
-    cite; `slides`: the analysed pages each question must cite (every question traced to its pages);
-    `style`: the previous exams in numbers, whose mix of tasks the plan should match."""
-    hard: list[str] = []
-    soft: list[str] = []
+    """(structural problems, softer target misses) for a plan: see check_plan."""
+    check = check_plan(plan, spec, figure_ids, knowledge_refs, slides, style=style)
+    return check.hard, check.revise + check.notes
+
+
+def check_plan(
+    plan: ExamPlan,
+    spec: ExamSpec,
+    figure_ids: set[str],
+    knowledge_refs: set[str] | None = None,
+    slides: SlideIndex | None = None,
+    *,
+    style: StyleNumbers | None = None,
+) -> PlanCheck:
+    """What a plan gets wrong (see PlanCheck). `knowledge_refs`: the topic ids it may cite; `slides`: the
+    analysed pages each question must cite (every question traced to its pages); `style`: the previous exams
+    in numbers, whose mix of tasks the plan should match."""
+    check = PlanCheck()
+    hard, soft, notes = check.hard, check.revise, check.notes
     questions = plan.questions
     if not plan.sections:
         hard.append("The plan needs at least one section.")
     if not questions:
         hard.append("The plan has no questions.")
-        return hard, soft
+        return check
     numbers = [q.number for q in questions]
     if numbers != list(range(1, len(questions) + 1)):
         hard.append("Number the questions 1, 2, 3… in exam order, with no gaps or repeats.")
@@ -561,7 +619,7 @@ def plan_problems(
                 "questions. They are printed for students, who see each question's own number and marks: remove them."
             )
         if _JOINED_CASE.search(section.instructions or ""):
-            soft.append(
+            notes.append(
                 f"Section {index} ({section.title}) joins unrelated situations in one case. Make each case one "
                 "situation on one theme, and give a topic that doesn't fit a short case of its own."
             )
@@ -574,13 +632,19 @@ def plan_problems(
     if slides:
         pages_hard, pages_soft = slide_problems(questions, slides)
         hard += pages_hard
-        soft += pages_soft
+        notes += pages_soft
 
     summary = distribution.summarize(questions)
     for warning in distribution.compare(summary, spec, tolerance=_PLAN_TOLERANCE):
-        soft.append(warning["message"] + " Adjust question types, difficulties, Bloom's levels or points.")
+        message = warning["message"] + " Adjust question types, difficulties, Bloom's levels or points."
+        # The question types and difficulties are the professor's main targets; time is an estimate, and a
+        # Bloom's level or two off is not worth a revision of the whole plan.
+        minor = warning["dimension"] == "duration" or (
+            warning["dimension"] == "bloom" and abs(warning["actual"] - warning["target"]) <= _BLOOM_REVISE_TOLERANCE
+        )
+        (notes if minor else soft).append(message)
     if spec.duration_minutes and summary["estimatedMinutes"] > spec.duration_minutes:
-        soft.append(
+        notes.append(
             f"The questions need about {summary['estimatedMinutes']:g} minutes, more than the "
             f"{spec.duration_minutes}-minute duration. Remove or shorten questions."
         )
@@ -603,7 +667,7 @@ def plan_problems(
                 f"Questions {number} and {twin} have nearly the same assessment target. Give each its own task or "
                 "case; a concept may return only with different thinking on a different case."
             )
-    return hard, soft
+    return check
 
 
 # Exams of at most this many questions are planned with medium reasoning; bigger ones with high.
@@ -841,7 +905,15 @@ class ExamPlanningService:
         return "\n\n".join(part for part in sections if part)
 
     def problems(self, plan: ExamPlan, ctx: GenerationContext) -> tuple[list[str], list[str]]:
-        return plan_problems(plan, ctx.spec, ctx.figure_ids, ctx.knowledge_refs, ctx.slides, style=ctx.style_numbers)
+        check = self.check(plan, ctx)
+        return check.hard, check.revise + check.notes
+
+    def check(self, plan: ExamPlan, ctx: GenerationContext) -> PlanCheck:
+        """The plan's problems, once the ids it cites are mended in code (see tidy_plan_refs)."""
+        dropped = tidy_plan_refs(plan, ctx.knowledge_refs, ctx.slides)
+        if dropped:
+            logger.info("Plan: dropped %d id(s) that don't exist: %s", len(dropped), ", ".join(dropped[:10])[:300])
+        return check_plan(plan, ctx.spec, ctx.figure_ids, ctx.knowledge_refs, ctx.slides, style=ctx.style_numbers)
 
     async def plan(
         self,
@@ -874,9 +946,10 @@ class ExamPlanningService:
         )
         kept = await touched() if touched else {}
         plan = fit_points(keep_questions(plan, kept), ctx.spec.total_points, set(kept), style=ctx.style_numbers)
-        _, soft = self.problems(plan, ctx)
+        check = self.check(plan, ctx)
+        soft, notes = check.revise, check.notes
         if soft:
-            # One focused repair for targets the plan misses.
+            # One focused repair for the main targets the plan misses (smaller misses are only shown).
             keep_note = (
                 "\nKeep questions "
                 + ", ".join(map(str, sorted(kept)))
@@ -916,14 +989,14 @@ class ExamPlanningService:
                     repaired = fit_points(
                         keep_questions(repaired, kept, plan), ctx.spec.total_points, set(kept), style=ctx.style_numbers
                     )
-                    remaining = self.problems(repaired, ctx)[1]
-                    if len(remaining) <= len(soft):
-                        plan, soft = repaired, remaining
+                    remaining = self.check(repaired, ctx)
+                    if len(remaining.revise) <= len(soft):
+                        plan, soft, notes = repaired, remaining.revise, remaining.notes
                 else:
                     logger.info("Plan repair moved questions the professor kept; keeping the first plan")
             except AppError:
                 logger.info("Plan repair failed; keeping the first plan with warnings")
-        for problem in soft:
+        for problem in soft + notes:
             plan.warnings.append(problem)
         if touched is None:
             plan = self.order(plan, ctx)
