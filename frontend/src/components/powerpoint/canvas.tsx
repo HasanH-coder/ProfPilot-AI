@@ -1,6 +1,7 @@
 "use client";
 
 import katex from "katex";
+import { LoaderCircle } from "lucide-react";
 import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 
 import { assetBlob } from "@/lib/powerpoint/api";
@@ -18,8 +19,10 @@ type Gesture = {
 
 const colors = ["#830029", "#486B8A", "#528078", "#BB742E", "#72609C", "#9A5364"];
 
-export function useSlideImages(slide?: Slide): ImageMap {
-  const ids = slide?.elements.flatMap((item) => item.type === "image" ? [item.asset_id] : []).sort().join(":") ?? "";
+export function useSlideImages(slide?: Slide, temporaryImage?: string | null): ImageMap {
+  const ids = slide?.elements.flatMap((item) =>
+    item.type === "image" && item.asset_id !== temporaryImage ? [item.asset_id] : [],
+  ).sort().join(":") ?? "";
   const [urls, setUrls] = useState<ImageMap>({});
   const cached = useRef<ImageMap>({});
 
@@ -116,7 +119,9 @@ function Equation({ latex }: { latex: string }) {
   return <div className="ppt-equation" dangerouslySetInnerHTML={{ __html: content }} />;
 }
 
-function SlideObjectView({ item, urls, accent }: { item: SlideElement; urls: ImageMap; accent: string }) {
+function SlideObjectView({ item, urls, accent, generatingImage }: {
+  item: SlideElement; urls: ImageMap; accent: string; generatingImage?: string | null;
+}) {
   switch (item.type) {
     case "text": return item.bullets ? <ul className="ppt-slide-bullets">{item.text.split("\n").filter(Boolean)
       .map((line, i) => <li key={i}>{line}</li>)}</ul> : <span>{item.text}</span>;
@@ -134,7 +139,11 @@ function SlideObjectView({ item, urls, accent }: { item: SlideElement; urls: Ima
       // eslint-disable-next-line @next/next/no-img-element
       ? <img draggable={false} className="ppt-slide-image" src={urls[item.asset_id]} alt={item.alt}
         style={{ objectFit: item.fit === "stretch" ? "fill" : item.fit }} />
-      : <div className="ppt-slide-image-placeholder" aria-label={item.alt}>{item.alt || "Image"}</div>;
+      : item.asset_id === generatingImage
+        ? <div className="ppt-slide-image-placeholder ppt-live-image-placeholder" role="status">
+          <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" />Generating image
+        </div>
+        : <div className="ppt-slide-image-placeholder" aria-label={item.alt}>{item.alt || "Image"}</div>;
     case "table": return <table className="ppt-slide-table">
       <thead><tr>{item.rows[0].map((value, index) => <th key={index}>{value}</th>)}</tr></thead>
       <tbody>{item.rows.slice(1).map((row, index) => <tr key={index}>{row.map((value, cell) => <td key={cell}>{value}</td>)}</tr>)}</tbody>
@@ -164,12 +173,14 @@ function directText(item: SlideElement): string | null {
   return "text" in item ? item.text : null;
 }
 
-export function SlideCanvas({ deck, slide, slideNumber, urls, selected = [], zoom = 1, onSelect, onGeometry, onText, onDropFiles }:
+export function SlideCanvas({
+  deck, slide, slideNumber, urls, selected = [], zoom = 1, onSelect, onGeometry, onText, onDropFiles, generatingImage,
+}:
   { deck: Deck; slide: Slide; slideNumber: number; urls: ImageMap; selected?: string[]; zoom?: number;
     onSelect?: (id: string, append: boolean) => void;
     onGeometry?: (changes: { id: string; bounds: Geometry }[]) => void;
     onText?: (id: string, value: string) => void;
-    onDropFiles?: (files: File[]) => void;
+    onDropFiles?: (files: File[]) => void; generatingImage?: string | null;
   }) {
   const parent = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture | null>(null);
@@ -268,7 +279,9 @@ export function SlideCanvas({ deck, slide, slideNumber, urls, selected = [], zoo
             onKeyDown={(event) => {
               if (event.key === "Escape") { event.currentTarget.value = text; event.currentTarget.blur(); }
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) event.currentTarget.blur();
-            }} /> : <div className="ppt-object-content"><SlideObjectView item={item} urls={urls} accent={deck.theme.accent} /></div>}
+            }} /> : <div className="ppt-object-content">
+            <SlideObjectView item={item} urls={urls} accent={deck.theme.accent} generatingImage={generatingImage} />
+          </div>}
           {active && selected.length === 1 && !item.locked && editing !== item.id && <div role="presentation"
             data-testid="resize-object" className="ppt-resize-handle" onPointerDown={(event) => start(event, item, "resize")} />}
         </div>;

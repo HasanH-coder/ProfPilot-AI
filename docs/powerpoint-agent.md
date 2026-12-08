@@ -2,7 +2,7 @@
 
 Open **PowerPoint Generator** in the authenticated workspace sidebar. Use **Generate a lecture** for a complete deck, **Blank presentation** for manual editing or **Build slide by slide** for guided creation. Import an existing `.pptx` to reconstruct supported objects or analyze its styling in **Presentation settings**. For a full lecture, select reusable course documents or upload source files, choose a slide count and optionally review the outline. A generated deck can be downloaded as soon as the job reaches **Ready to export**.
 
-The studio shows the slide navigator, a live canvas, speaker notes, and Format and AI Assistant panels. Double-click a text box to edit it. Drag an object to move it, use its corner handle to resize it, or use the Format panel for exact coordinates. Shift-select objects to move, align, or distribute them. Drag a slide thumbnail or use the move buttons to reorder slides. The arrow keys nudge a focused object. AI changes show a preview and require **Apply** before they affect the saved presentation.
+The studio shows the slide navigator, a live canvas, speaker notes, and Format and AI Assistant panels. Double-click a text box to edit it. Drag an object to move it, use its corner handle to resize it, or use the Format panel for exact coordinates. Shift-select objects to move, align, or distribute them. Drag a slide thumbnail or use the move buttons to reorder slides. The arrow keys nudge a focused object. For a single-slide request, text appears on the canvas as the model sends it. When image generation is enabled for that request, an image placeholder shows progress and displays any partial images the provider returns. **Stop generation** clears the live draft. **Apply** saves the completed proposal.
 
 ## Setup and deployment
 
@@ -69,7 +69,7 @@ Every route below uses the prefix `/api/powerpoint` and the existing Supabase be
 | `/presentations/{id}/export`, `/preview` | GET editable PPTX or server-rendered PDF |
 | `/presentations/{id}/jobs` | POST for full generation. GET `/latest` here to recover status |
 | `/jobs/{id}` | GET status, stage, warnings and outline when awaiting review. POST `/continue` to approve an outline or retry. POST `/cancel` to stop |
-| `/presentations/{id}/proposals` | POST prompt, revision, scope and optional attachments. Returns structured operations and a preview DeckSpec |
+| `/presentations/{id}/proposals` | POST prompt, revision, scope and optional attachments. Returns structured operations and a preview DeckSpec. Send `Accept: application/x-ndjson` for stage, live slide, partial image, and completion events |
 | `/proposals/{id}/{decision}` | POST `accept` or `reject` |
 | `/assets` | GET the private asset library. POST binary data with `name` and `kind` query parameters |
 | `/assets/{id}/content`, `/style`, `/import` | GET authorized bytes or style analysis. POST to reconstruct a PPTX |
@@ -111,7 +111,7 @@ Run `npm run lint`, `npm test` and `npm run build` in `frontend/`. The live smok
 | Partial support | PPTX import is selective. Quality review samples rendered slides. Diagram connections and equations have the export limitations described above. Long-term memory suggests repeated global font and size choices. Jobs resume with an authenticated professor's session |
 | Remaining work | Dedicated distributed workers, course-specific inferred preference learning, broader PowerPoint template fidelity, production load testing, and the controlled professor study |
 
-The regression suite passed 611 backend tests with four opt-in live tests skipped, and 126 Chromium frontend tests. The two PowerPoint-specific live tests passed on their separate opt-in run. Ruff, ESLint, TypeScript, and the Next.js production build passed. A clean build directory was required after a local Turbopack cache produced a port-binding error. The existing Assessment Agent tests ran alongside the new PowerPoint tests.
+The regression suite passed 613 backend tests with four opt-in live tests skipped, and 128 Chromium frontend tests. The two PowerPoint-specific live tests passed on their separate opt-in run. A live single-slide request received 14 progressive slide updates and a final generated image. That request returned zero partial image frames. The browser tests verified that partial frames display when received. Ruff, ESLint, TypeScript, and the Next.js production build passed. The existing Assessment Agent tests ran alongside the new PowerPoint tests.
 
 | Changed area | Files |
 | --- | --- |

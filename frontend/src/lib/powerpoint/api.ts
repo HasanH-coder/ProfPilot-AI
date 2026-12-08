@@ -1,6 +1,6 @@
-import { apiBlob, apiDownload, apiRequest } from "@/lib/api/client";
+import { apiBlob, apiDownload, apiRequest, apiStream } from "@/lib/api/client";
 
-import type { Asset } from "./types";
+import type { Asset, ProposalEvent } from "./types";
 
 export const pptPath = "/api/powerpoint";
 export const presentations = "/presentations";
@@ -9,6 +9,10 @@ export const studioPath = "/workspace/powerpoint";
 
 export function ppt<T>(path: string, options?: Parameters<typeof apiRequest>[1]) {
   return apiRequest<T>(pptPath + path, options);
+}
+
+export function streamProposal(id: string, body: unknown, signal: AbortSignal, onEvent: (event: ProposalEvent) => void) {
+  return apiStream(pptPath + deckPath(id) + "/proposals", onEvent, { method: "POST", freshSession: true, body, signal });
 }
 
 export function upload(file: File, kind: Asset["kind"]) {

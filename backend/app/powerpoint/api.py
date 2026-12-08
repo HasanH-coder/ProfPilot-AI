@@ -1,6 +1,7 @@
 """Authenticated PowerPoint routes. Assessment routes and data models are independent."""
 
 import asyncio
+import json
 import logging
 import re
 from collections import Counter
@@ -9,6 +10,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import Field, ValidationError
 
 from app.ai.openai_service import OpenAIService
@@ -16,12 +18,13 @@ from app.api.deps import get_ai, get_db
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, InvalidInputError, NotFoundError
 from app.db.supabase import Database
-from app.powerpoint.ai import EditRequest, apply_operations, check_outline, generate_image, propose
+from app.powerpoint.ai import EditRequest, apply_operations, check_outline, generate_image, propose, targets
 from app.powerpoint.assets import BUCKET, MAX_UPLOAD, asset_path, create_asset, export_images, read_asset
 from app.powerpoint.context import load_context
 from app.powerpoint.imports import infer_style, reconstruct
 from app.powerpoint.jobs import JOBS, JobRequest, cache_key, presentation_jobs, public_job
 from app.powerpoint.layouts import Outline, blank_slide, default_theme
+from app.powerpoint.live import Progress
 from app.powerpoint.online import import_online, lookup
 from app.powerpoint.render import MIME, render_pdf, render_powerpoint
 from app.powerpoint.schema import DeckSpec, Preferences, Short, Spec, Title
@@ -463,12 +466,57 @@ async def cancel_job(job_id: UUID, db: Database = Depends(get_db)):
 async def create_proposal(
     presentation_id: UUID,
     body: EditRequest,
+    request: Request,
     db: Database = Depends(get_db),
     ai: OpenAIService = Depends(get_ai),
 ):
     deck = await get_deck(db, presentation_id)
     if deck.revision != body.revision:
         raise ConflictError("Save or reload the latest revision before requesting an AI edit.")
+    targets(deck, body)
+    if "application/x-ndjson" in request.headers.get("accept", ""):
+        return StreamingResponse(
+            proposal_events(db, ai, deck, body),
+            status_code=201,
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+    return await prepare_proposal(db, ai, deck, body)
+
+
+async def proposal_events(db, ai, deck: DeckSpec, body: EditRequest):
+    events: asyncio.Queue[dict] = asyncio.Queue(maxsize=8)
+
+    async def work() -> None:
+        try:
+            await events.put({"event": "stage", "message": "Reading the slide and its sources"})
+            result = await prepare_proposal(db, ai, deck, body, progress=events.put)
+            await events.put({"event": "done", **result})
+        except AppError as error:
+            await events.put({"event": "error", "code": error.code, "message": error.message})
+        except Exception as error:
+            logger.error("PowerPoint proposal stream failed: %s", type(error).__name__)
+            await events.put(
+                {"event": "error", "code": "internal_error", "message": "The slide could not be generated. Try again."}
+            )
+
+    worker = asyncio.create_task(work())
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(events.get(), timeout=12)
+            except TimeoutError:
+                event = {"event": "heartbeat"}
+            yield json.dumps(event, ensure_ascii=True) + "\n"
+            if event["event"] in ("done", "error"):
+                break
+    finally:
+        worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
+
+
+async def prepare_proposal(db, ai, deck: DeckSpec, body: EditRequest, *, progress: Progress | None = None) -> dict:
     context = await load_context(db, body.asset_ids, [], deck.course_id)
     known_sources = [source for source in deck.sources if source.kind == "material"]
     for source in known_sources[:12]:
@@ -488,7 +536,7 @@ async def create_proposal(
         context.excerpts.extend(recovered.excerpts)
         context.warnings.extend(recovered.warnings)
     profile = await get_preferences(db)
-    summary, operations = await propose(db, ai, deck, body, profile, context)
+    summary, operations = await propose(db, ai, deck, body, profile, context, progress=progress)
     candidate = apply_operations(deck, operations, body)
     row = (
         await db.insert(
@@ -503,7 +551,13 @@ async def create_proposal(
             },
         )
     )[0]
-    return {"id": row["id"], "summary": summary, "operations": operations, "candidate": candidate, "warnings": context.warnings}
+    return {
+        "id": row["id"],
+        "summary": summary,
+        "operations": operations,
+        "candidate": dump(candidate),
+        "warnings": context.warnings,
+    }
 
 
 @router.post("/proposals/{proposal_id}/{decision}")

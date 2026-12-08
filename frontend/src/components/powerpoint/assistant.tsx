@@ -1,15 +1,15 @@
 "use client";
 
-import { Bot, Check, FilePlus2, Send, Sparkles, X } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { Bot, Check, FilePlus2, Send, Sparkles, Square, X } from "lucide-react";
+import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/api/client";
-import { deckPath, ppt, upload } from "@/lib/powerpoint/api";
+import { ppt, streamProposal, upload } from "@/lib/powerpoint/api";
 import { layouts } from "@/lib/powerpoint/editor";
-import type { Deck, Options, Proposal, Scope } from "@/lib/powerpoint/types";
+import type { Deck, LiveSlide, Options, Proposal, Scope } from "@/lib/powerpoint/types";
 
 import { Busy, Field, Problem } from "./shared";
 
@@ -18,10 +18,13 @@ const scopes: { value: Scope; label: string }[] = [
   { value: "slide", label: "Current slide" }, { value: "selected", label: "Selected slides" }, { value: "deck", label: "Entire presentation" },
 ];
 
-export function StudioAssistant({ deck, currentId, marked, selected, options, guided, onSave, onAccepted, onProposal, proposal, disabled }:
+export function StudioAssistant({
+  deck, currentId, marked, selected, options, guided, onSave, onAccepted, onProposal, proposal, disabled, onLive, onGenerating,
+}:
   { deck: Deck; currentId: string; marked: string[]; selected?: string; options: Options; guided: boolean;
     onSave: () => Promise<Deck>; onAccepted: (deck: Deck) => void; onProposal: (proposal: Proposal | null) => void;
-    proposal: Proposal | null; disabled: boolean;
+    proposal: Proposal | null; disabled: boolean; onLive: Dispatch<SetStateAction<LiveSlide | null>>;
+    onGenerating: (active: boolean) => void;
   }) {
   const [scope, setScope] = useState<Scope>(guided ? "new" : "slide");
   const [prompt, setPrompt] = useState("");
@@ -33,12 +36,17 @@ export function StudioAssistant({ deck, currentId, marked, selected, options, gu
   const [busy, setBusy] = useState("");
   const [problem, setProblem] = useState("");
   const [chat, setChat] = useState<{ role: "user" | "assistant"; text: string }[]>([]);
+  const activeRequest = useRef<AbortController | null>(null);
+  const [streaming, setStreaming] = useState(false);
+  useEffect(() => () => activeRequest.current?.abort(), []);
   const currentScope = scope === "object" && !selected || scope === "selected" && !marked.length ? "slide"
     : scope === "slide" && !currentId ? "new" : scope;
 
   async function send(text: string) {
     const content = text.trim();
-    if (!content || disabled || busy || proposal) return;
+    if (!content || disabled || busy || proposal || activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setBusy("Saving the current revision");
     setProblem("");
     try {
@@ -55,17 +63,49 @@ export function StudioAssistant({ deck, currentId, marked, selected, options, gu
         setLastAssets(assetIds);
       }
       setChat((messages) => [...messages, { role: "user", text: content }]);
-      setBusy(currentScope === "new" ? "Drafting the slide" : "Preparing an edit");
+      controller.signal.throwIfAborted();
+      setStreaming(true);
+      onGenerating(true);
+      setBusy("Starting slide generation");
       const ids = currentScope === "object" || currentScope === "slide" ? [currentId].filter(Boolean) : currentScope === "selected" ? marked : [];
-      const next = await ppt<Proposal>(deckPath(deck.id) + "/proposals", { method: "POST", freshSession: true, body: {
+      let finished = false;
+      await streamProposal(deck.id, {
         revision: saved.revision, prompt: content, scope: currentScope, slide_ids: ids,
         element_id: currentScope === "object" ? selected : null, asset_ids: assetIds, layout, notes, allow_images: image,
         conversation: chat.slice(-6).map(({ role, text }) => `${role}: ${text.slice(0, 1100)}`),
-      } });
-      setChat((messages) => [...messages, { role: "assistant", text: next.summary || "I drafted a proposed change." }]);
-      onProposal(next);
-    } catch (failure) { setProblem(errorMessage(failure, "Save the current revision before asking the assistant.")); }
-    finally { setBusy(""); }
+      }, controller.signal, (event) => {
+        if (controller.signal.aborted) return;
+        switch (event.event) {
+          case "stage": setBusy(event.message); break;
+          case "preview":
+            onLive((current) => ({
+              ...event, imageUrl: current?.image_id === event.image_id ? current?.imageUrl : undefined,
+            }));
+            break;
+          case "image":
+            onLive((current) => current?.image_id === event.image_id ? { ...current, imageUrl: event.url } : current);
+            break;
+          case "done":
+            finished = true;
+            setChat((messages) => [...messages, { role: "assistant", text: event.summary || "I drafted a proposed change." }]);
+            onProposal(event);
+            break;
+          case "error":
+            finished = true;
+            setProblem(event.message);
+            break;
+        }
+      });
+      if (!finished && !controller.signal.aborted) setProblem("Slide generation was interrupted. Try again.");
+    } catch (failure) {
+      if (!controller.signal.aborted) setProblem(errorMessage(failure, "The slide could not be generated."));
+    } finally {
+      activeRequest.current = null;
+      onLive(null);
+      onGenerating(false);
+      setStreaming(false);
+      setBusy("");
+    }
   }
 
   async function resolve(decision: "accept" | "reject") {
@@ -129,13 +169,17 @@ export function StudioAssistant({ deck, currentId, marked, selected, options, gu
           </Field>
           {files.length > 0 && <p className="break-words text-xs text-muted-foreground">{files.map((file) => file.name).join(", ")}</p>}
           {lastAssets.length > 0 && <Button type="button" size="xs" variant="ghost" onClick={() => setLastAssets([])}>Clear previous attachments</Button>}
-          {options.image_generation && <label className="ppt-check"><input type="checkbox" checked={image}
-            onChange={(event) => allowImage(event.target.checked)} />Allow AI image generation</label>}
         </div>
       </details>
+      {options.image_generation && <label className="ppt-check"><input type="checkbox" checked={image}
+        onChange={(event) => allowImage(event.target.checked)} />Allow AI image generation</label>}
       <Button type="submit" disabled={disabled || Boolean(busy) || !prompt.trim() || Boolean(proposal)}><Send />
         {currentScope === "new" ? "Generate slide" : "Propose edit"}
       </Button>
+      {streaming && <Button type="button" variant="outline" onClick={() => {
+        activeRequest.current?.abort();
+        setChat((messages) => [...messages, { role: "assistant", text: "Generation stopped." }]);
+      }}><Square />Stop generation</Button>}
       {busy && <Busy label={busy} />}
     </form>
   </div>;

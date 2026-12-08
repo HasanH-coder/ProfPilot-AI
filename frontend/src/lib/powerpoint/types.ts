@@ -174,6 +174,19 @@ export interface Proposal {
   warnings: string[];
   operations: { op: string; slide_id: string; element_id?: string }[];
 }
+export interface LiveSlide {
+  slide: Slide;
+  slide_number: number;
+  image_id: string | null;
+  imageUrl?: string;
+}
+export type ProposalEvent =
+  | ({ event: "preview" } & LiveSlide)
+  | { event: "stage"; message: string }
+  | { event: "image"; image_id: string; url: string }
+  | { event: "heartbeat" }
+  | { event: "error"; code: string; message: string }
+  | ({ event: "done" } & Proposal);
 export interface Issue {
   slide: number;
   element_id: string | null;

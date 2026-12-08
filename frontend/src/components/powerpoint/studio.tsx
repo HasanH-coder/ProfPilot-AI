@@ -12,7 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/api/client";
 import { deckPath, download, ppt, presentations, previewBlob, studioPath, upload } from "@/lib/powerpoint/api";
 import { copySlide, imageElement, move, newElement, newSlide, updateObjects, updateSlide } from "@/lib/powerpoint/editor";
-import type { Asset, Deck, Geometry, Issue, Job, Options, Proposal, Revision, Slide, SlideElement } from "@/lib/powerpoint/types";
+import type { Asset, Deck, Geometry, Issue, Job, LiveSlide, Options, Proposal, Revision, Slide, SlideElement } from "@/lib/powerpoint/types";
 import { useDeck } from "@/lib/powerpoint/use-deck";
 import { cn } from "@/lib/utils";
 
@@ -71,6 +71,8 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
   const [zoom, setZoom] = useState(1);
   const [focus, setFocus] = useState(false);
   const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [generationActive, setGenerationActive] = useState(false);
+  const [live, setLive] = useState<LiveSlide | null>(null);
   const [assetMode, setAssetMode] = useState<"insert" | "replace" | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const [history, setHistory] = useState<Revision[] | null>(null);
@@ -88,9 +90,10 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
     ? proposal.candidate.slides.find((slide) => !deck.slides.some(({ id }) => id === slide.id))
     : undefined;
   const previewTarget = addedSlide ?? proposal?.candidate.slides.find((slide) => slide.id === current?.id) ?? proposal?.candidate.slides.at(-1);
-  const shown = proposal ? previewTarget : current;
-  const images = useSlideImages(shown);
-  const readOnly = Boolean(activeJob(job) || proposal || busy);
+  const shown = proposal ? previewTarget : live?.slide ?? current;
+  const imageUrls = useSlideImages(shown, live?.image_id);
+  const images = live?.image_id && live.imageUrl ? { ...imageUrls, [live.image_id]: live.imageUrl } : imageUrls;
+  const readOnly = Boolean(activeJob(job) || proposal || busy || generationActive);
   const path = deckPath(deck.id);
 
   function selectSlide(id: string) { setActiveId(id); setSelected([]); }
@@ -318,11 +321,13 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
           onSelect={selectSlide} onMark={(id) => setMarked((values) => values.includes(id) ? values.filter((value) => value !== id) : [...values, id])}
           onAdd={addSlide} onDuplicate={duplicateSlide} onDelete={deleteSlide} onMove={reorder} readOnly={readOnly} limit={options.max_slides} />
         <div className="ppt-document-pane">
-          <div className="ppt-stage-scroll">
+          <div className="ppt-stage-scroll" aria-label={generationActive ? "Live slide preview" : undefined}>
+            {generationActive && <Badge className="ppt-preview-badge">Generating slide</Badge>}
             {proposal && <Badge className="ppt-preview-badge">AI proposal preview</Badge>}
             {shown ? <SlideCanvas key={shown.id} deck={proposal?.candidate ?? deck} slide={shown} slideNumber={
-              proposal ? proposal.candidate.slides.indexOf(shown) + 1 : index + 1
+              proposal ? proposal.candidate.slides.indexOf(shown) + 1 : live?.slide_number ?? index + 1
             } urls={images} selected={selected} zoom={zoom}
+              generatingImage={live?.image_id}
               onSelect={readOnly ? undefined : (id, append) => setSelected((values) => !id ? [] : append
                 ? values.includes(id) ? values.filter((value) => value !== id) : [...values, id] : [id])}
               onGeometry={changeGeometry} onText={changeText}
@@ -332,13 +337,17 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
                 insertImages(assets, false, current?.id);
               })} /> :
               <div className="ppt-empty ppt-studio-empty">
-                <Sparkles className="size-6 text-primary" /><p>{activeJob(job) ? "Your lecture is being prepared." : "Start with an empty slide or draft one with AI."}</p>
-                {!activeJob(job) && <div className="flex flex-wrap justify-center gap-2">
+                <Sparkles className="size-6 text-primary" /><p>{generationActive ? "The draft will appear here as the AI writes."
+                  : activeJob(job) ? "Your lecture is being prepared." : "Start with an empty slide or draft one with AI."}</p>
+                {!activeJob(job) && !generationActive && <div className="flex flex-wrap justify-center gap-2">
                   <Button onClick={addSlide}>Add a slide</Button><Button variant="outline" onClick={() => setTab("assistant")}>Open AI Assistant</Button>
                 </div>}
               </div>}
           </div>
-          {current && <div className="ppt-notes">
+          {live?.slide.notes ? <div className="ppt-notes text-sm">
+            <p className="mb-1 text-xs font-semibold">Draft speaker notes</p>
+            <p className="whitespace-pre-wrap break-words">{live.slide.notes}</p>
+          </div> : current && <div className="ppt-notes">
             <Field label="Speaker notes">
               <Textarea key={current.id + current.notes} aria-label="Speaker notes" defaultValue={current.notes} rows={3}
                 disabled={readOnly} maxLength={6000} placeholder="Click to add speaker notes"
@@ -383,7 +392,8 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
               setProposal(next);
               const firstChange = next?.operations.find(({ slide_id }) => deck.slides.some((slide) => slide.id === slide_id));
               if (firstChange) selectSlide(firstChange.slide_id);
-            }} proposal={proposal} disabled={Boolean(activeJob(job) || busy || status === "conflict")} /></div>
+            }} proposal={proposal} disabled={Boolean(activeJob(job) || busy || status === "conflict")}
+            onLive={setLive} onGenerating={setGenerationActive} /></div>
         </aside>
       </div>
     </div>

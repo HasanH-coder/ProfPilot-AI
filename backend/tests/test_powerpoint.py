@@ -499,3 +499,74 @@ def test_entire_presentation_notes_are_requested_in_groups(api, ai):
     assert len(ai.calls_for("ppt_editing")) == 3
     assert result.json()["candidate"]["slides"][-1]["notes"] == "Ask a follow-up."
     assert not api.get(path, headers=auth()).json()["slides"][-1]["notes"]
+
+
+def test_streamed_slide_preview_contains_incomplete_then_complete_text_and_image(api, ai, monkeypatch):
+    from itertools import count
+
+    ticks = count()
+    monkeypatch.setattr("app.powerpoint.live.monotonic", lambda: next(ticks) * 0.05)
+    ai.stream_chunk = 11
+    ai.on(
+        "ppt_slide_generation",
+        lambda _: EditAnswer(
+            summary="An illustrated draft",
+            changes=[
+                TargetChange(
+                    slide_id="",
+                    element_id=None,
+                    text=None,
+                    notes=None,
+                    color=None,
+                    size=None,
+                    draft=draft(
+                        "Scheduling policy example", points=["Walk through the ready queue."], image_prompt="A simple queue"
+                    ),
+                )
+            ],
+        ),
+    )
+
+    async def image(on_preview, **kwargs):
+        await on_preview("data:image/png;base64,ZmFrZQ==")
+        return png(), {}
+
+    monkeypatch.setattr(ai, "presentation_image", image, raising=False)
+    deck = new_deck(api)
+    path = f"{DECKS}/{deck['id']}"
+    response = api.post(
+        path + "/proposals",
+        headers={**auth(), "Accept": "application/x-ndjson"},
+        json={"revision": 0, "prompt": "Give me a scheduling example with an image.", "scope": "new", "allow_images": True},
+    )
+    assert response.status_code == 201, response.text
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    events = [json.loads(line) for line in response.text.splitlines()]
+    previews = [event for event in events if event["event"] == "preview"]
+    titles = [event["slide"]["title"] for event in previews if not event["image_id"]]
+    assert any("Scheduling policy example".startswith(title) and title != "Scheduling policy example" for title in titles)
+    assert "Scheduling policy example" in titles
+    image_event = next(event for event in events if event["event"] == "image")
+    placeholder = next(event for event in previews if event["image_id"])
+    assert placeholder["image_id"] == image_event["image_id"]
+    assert events.index(placeholder) < events.index(image_event) < len(events) - 1
+    assert events[-1]["event"] == "done"
+    candidate = events[-1]["candidate"]
+    assert any(
+        obj["type"] == "image" and obj["asset_id"] != image_event["image_id"] for obj in candidate["slides"][-1]["elements"]
+    )
+    assert api.get(path, headers=auth()).json() == deck
+
+
+def test_stream_error_leaves_saved_slide_unchanged(api, ai):
+    ai.on("ppt_editing", lambda _: AIServiceError("The text provider is unavailable."))
+    deck = new_deck(api)
+    path = f"{DECKS}/{deck['id']}"
+    response = api.post(
+        path + "/proposals",
+        headers={**auth(), "Accept": "application/x-ndjson"},
+        json={"revision": 0, "prompt": "Shorten this title.", "scope": "slide", "slide_ids": [deck["slides"][0]["id"]]},
+    )
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[-1] == {"event": "error", "code": "ai_unavailable", "message": "The text provider is unavailable."}
+    assert api.get(path, headers=auth()).json() == deck

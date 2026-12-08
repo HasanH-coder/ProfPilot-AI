@@ -4,9 +4,9 @@ import { render } from "vitest-browser-react";
 
 import { PowerPointDashboard } from "@/components/powerpoint/dashboard";
 import { PresentationStudio } from "@/components/powerpoint/studio";
-import { ApiError, apiDownload, apiRequest } from "@/lib/api/client";
+import { ApiError, apiDownload, apiRequest, apiStream } from "@/lib/api/client";
 import { academic, newSlide } from "@/lib/powerpoint/editor";
-import type { Deck, Proposal } from "@/lib/powerpoint/types";
+import type { Deck, Proposal, ProposalEvent } from "@/lib/powerpoint/types";
 
 const route = "/api/powerpoint/presentations";
 
@@ -125,8 +125,10 @@ test("guided AI edits preview the candidate and apply only after acceptance", as
     operations: [{ op: "add_slide", slide_id: "" }],
   };
   mockApi(deck, (path) => {
-    if (path.endsWith("/proposals")) return proposal;
     if (path.endsWith("/review-1/accept")) return { accepted: true, deck: { ...candidate, revision: 1 } };
+  });
+  vi.mocked(apiStream).mockImplementation(async (_path, receive) => {
+    (receive as (event: ProposalEvent) => void)({ event: "done", ...proposal });
   });
   const screen = await render(<PresentationStudio id={deck.id} guided />);
   await screen.getByRole("textbox", { name: "Your request" }).fill("Create an FCFS example.");
@@ -135,7 +137,7 @@ test("guided AI edits preview the candidate and apply only after acceptance", as
   await expect.element(screen.getByRole("button", { name: "Slide 3: Worked FCFS example" })).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Apply", exact: true }).click();
   await expect.element(screen.getByRole("button", { name: "Slide 3: Worked FCFS example" })).toHaveAttribute("aria-current", "true");
-  expect(vi.mocked(apiRequest).mock.calls.find(([path]) => path.endsWith("/proposals"))?.[1]?.body)
+  expect(vi.mocked(apiStream).mock.calls.find(([path]) => path.endsWith("/proposals"))?.[2]?.body)
     .toMatchObject({ scope: "new", prompt: "Create an FCFS example." });
 });
 
@@ -166,4 +168,64 @@ test("uploads and inserts a private image with the exported asset ID", async () 
   await dialog.getByLabelText("Upload images").upload(new File(["fixture"], "queue.png", { type: "image/png" }));
   await dialog.getByRole("button", { name: "Insert selected images" }).click();
   await expect.poll(() => stored().slides[0].elements.at(-1)).toMatchObject({ type: "image", asset_id: asset.id });
+});
+
+test("shows streamed text and partial images on the slide before a proposal can be applied", async () => {
+  const deck = fixture();
+  mockApi(deck);
+  let emit!: (event: ProposalEvent) => void;
+  let finish!: () => void;
+  vi.mocked(apiStream).mockImplementation(async (_path, receive) => {
+    emit = receive as (event: ProposalEvent) => void;
+    await new Promise<void>((resolve) => { finish = resolve; });
+  });
+  const screen = await render(<PresentationStudio id={deck.id} guided />);
+  await screen.getByRole("textbox", { name: "Your request" }).fill("Create an illustrated example.");
+  await screen.getByRole("button", { name: "Generate slide" }).click();
+
+  const canvas = screen.getByLabelText("Live slide preview");
+  await expect.element(canvas).toBeVisible();
+  const draft = newSlide(deck, "Sch");
+  emit({ event: "preview", slide: draft, slide_number: 3, image_id: null });
+  await expect.element(canvas.getByText("Sch", { exact: true })).toBeVisible();
+  const text = newSlide(deck, "Scheduling example");
+  const previewId = "live-image";
+  const slide = { ...text, elements: [...text.elements, {
+    ...text.elements[0], id: previewId, type: "image" as const, asset_id: previewId, alt: "Example image",
+    fit: "contain" as const, x: 7, y: 2, width: 5, height: 3,
+  }] };
+  emit({ event: "preview", slide, slide_number: 3, image_id: previewId });
+  await expect.element(canvas.getByText("Scheduling example", { exact: true })).toBeVisible();
+  await expect.element(canvas.getByRole("status")).toHaveTextContent("Generating image");
+  expect(screen.getByRole("button", { name: "Apply", exact: true }).query()).toBeNull();
+  const dataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ4kAAAAASUVORK5CYII=";
+  emit({ event: "image", image_id: previewId, url: dataUrl });
+  await expect.element(canvas.getByRole("img", { name: "Example image" })).toHaveAttribute("src", dataUrl);
+
+  emit({ event: "done", id: "draft-1", summary: "Example drafted", warnings: [],
+    candidate: { ...deck, slides: [...deck.slides, text] }, operations: [{ op: "add_slide", slide_id: "" }] });
+  finish();
+  await expect.element(screen.getByRole("button", { name: "Apply", exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Slide 3: Scheduling example" })).not.toBeInTheDocument();
+});
+
+test("stopping slide generation clears the temporary edit and preserves the original slide", async () => {
+  const deck = fixture();
+  const stored = mockApi(deck);
+  let emit!: (event: ProposalEvent) => void;
+  vi.mocked(apiStream).mockImplementation(async (_path, receive, options) => {
+    emit = receive as (event: ProposalEvent) => void;
+    await new Promise<void>((resolve) => options?.signal?.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const screen = await render(<PresentationStudio id={deck.id} />);
+  await screen.getByRole("button", { name: "AI Assistant" }).click();
+  await screen.getByRole("textbox", { name: "Your request" }).fill("Write a different title.");
+  await screen.getByRole("button", { name: "Propose edit" }).click();
+  await expect.element(screen.getByRole("button", { name: "Stop generation" })).toBeVisible();
+  emit({ event: "preview", slide: { ...newSlide(deck, "Unsaved draft"), id: deck.slides[0].id }, slide_number: 1, image_id: null });
+  await expect.element(screen.getByLabelText("Live slide preview").getByText("Unsaved draft")).toBeVisible();
+  await screen.getByRole("button", { name: "Stop generation" }).click();
+  await expect.element(screen.getByLabelText("Live slide preview")).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("group", { name: "Text box: CPU Scheduling" })).toBeVisible();
+  expect(stored().revision).toBe(0);
 });

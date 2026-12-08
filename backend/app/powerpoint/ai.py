@@ -5,8 +5,9 @@ import base64
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Literal, Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import Field, ValidationError
 
@@ -17,6 +18,7 @@ from app.db.supabase import Database
 from app.powerpoint.assets import create_asset, read_asset
 from app.powerpoint.context import Context
 from app.powerpoint.layouts import Batch, GenerationRequest, Outline, OutlineItem, SlideDraft, layout_slide
+from app.powerpoint.live import Progress, SlidePreview
 from app.powerpoint.schema import Body, Code, DeckSpec, Equation, Image, Preferences, Shape, Slide, Spec, Text
 from app.powerpoint.store import dump
 
@@ -131,6 +133,8 @@ async def generate_image(
     ai: ImageProvider,
     prompt: str,
     shape: Literal["landscape", "portrait", "square"] = "landscape",
+    *,
+    on_preview: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict:
     if not settings.ppt_enable_image_generation:
         raise AppError("AI image generation is disabled on this server.", code="image_generation_disabled")
@@ -143,7 +147,8 @@ async def generate_image(
     metrics = {"calls": 1, "images": 0}
     try:
         async with asyncio.timeout(200):
-            data, tokens = await ai.presentation_image(model=model, prompt=prompt, size=sizes[shape])
+            preview_options = {"on_preview": on_preview} if on_preview else {}
+            data, tokens = await ai.presentation_image(model=model, prompt=prompt, size=sizes[shape], **preview_options)
         metrics.update(tokens, images=1)
         success = True  # Account for the provider charge even if storage subsequently fails.
         return await create_asset(db, "AI-generated image.png", "image", data, {"generated": True, "model": model})
@@ -304,20 +309,20 @@ class TargetChange(Spec):
     # A null value means leave the field alone. Only the fields valid for this scope will be applied.
     slide_id: str
     element_id: str | None
+    action: Literal["patch", "delete", "append_slide", "append_objects"] = "patch"
     text: str | None
     notes: str | None
     color: str | None
     size: float | None
     draft: SlideDraft | None
-    action: Literal["patch", "delete", "append_slide", "append_objects"] = "patch"
     geometry: GeometryPatch | None = None
     image_asset: str | None = None
     image_prompt: str | None = None
 
 
 class EditAnswer(Spec):
-    summary: str
     changes: list[TargetChange]
+    summary: str
 
 
 def targets(deck: DeckSpec, request: EditRequest) -> list[Slide]:
@@ -410,8 +415,13 @@ async def propose(
     request: EditRequest,
     profile: Preferences,
     context: Context,
+    *,
+    progress: Progress | None = None,
 ) -> tuple[str, list[dict]]:
     selection = targets(deck, request)
+    preview = (
+        SlidePreview(deck, selection, request.scope, request.element_id, progress) if progress and len(selection) <= 1 else None
+    )
     if request.scope == "new" and len(deck.slides) >= settings.ppt_max_slides:
         raise InvalidInputError("This presentation is at the slide limit.")
     by_slide = {str(slide.id): slide for slide in selection}
@@ -432,9 +442,16 @@ async def propose(
         common += f"Recent slide content: {json.dumps(recent, ensure_ascii=False)}\n"
     pending = [selection[start : start + 8] for start in range(0, len(selection), 8)] or [[]]
     answers = []
+    if progress:
+        await progress({"event": "stage", "message": "Writing slide changes"})
     for start in range(0, len(pending), 3):
         answers.extend(
-            await asyncio.gather(*(request_edits(db, ai, request, common, images, batch) for batch in pending[start : start + 3]))
+            await asyncio.gather(
+                *(
+                    request_edits(db, ai, request, common, images, batch, on_text=preview.feed if preview else None)
+                    for batch in pending[start : start + 3]
+                )
+            )
         )
     changes = [change for answer in answers for change in answer.changes]
     operations = []
@@ -457,9 +474,18 @@ async def propose(
             if draft.image_prompt and not image_id:
                 if generated >= 2:
                     raise AIServiceError("The proposal exceeds the two-image generation limit.")
-                image_id = (await generate_image(db, ai, draft.image_prompt))["id"]
+                on_image = None
+                if preview:
+                    pending_id = uuid4()
+                    slide_id = slide.id if slide and change.action != "append_slide" else preview.new_slide
+                    staged = layout_slide(deck, draft, image_id=pending_id, slide_id=slide_id)
+                    if slide and change.action == "append_objects":
+                        staged = slide.model_copy(update={"elements": [*slide.elements, *staged.elements[1:]]})
+                    on_image = await preview.image(staged, pending_id)
+                image_id = (await generate_image(db, ai, draft.image_prompt, on_preview=on_image))["id"]
                 generated += 1
-            spec = layout_slide(deck, draft, image_id=image_id, slide_id=slide.id if slide and change.action == "patch" else None)
+            slide_id = slide.id if slide and change.action == "patch" else preview.new_slide if preview and not slide else None
+            spec = layout_slide(deck, draft, image_id=image_id, slide_id=slide_id)
             cited_ids = {citation.source_id for citation in spec.citations}
             sources = [dump(source) for source in context.sources if source.id in cited_ids]
             if slide and change.action == "append_objects":
@@ -519,7 +545,19 @@ async def propose(
                 else:
                     if not allowed_images or generated >= 2:
                         raise AIServiceError("Allow image generation and request at most two images per proposal.")
-                    fields["asset_id"] = (await generate_image(db, ai, change.image_prompt))["id"]
+                    on_image = None
+                    if preview:
+                        pending_id = uuid4()
+                        staged = slide.model_copy(
+                            update={
+                                "elements": [
+                                    item.model_copy(update={"asset_id": pending_id}) if item.id == element.id else item
+                                    for item in slide.elements
+                                ]
+                            }
+                        )
+                        on_image = await preview.image(staged, pending_id)
+                    fields["asset_id"] = (await generate_image(db, ai, change.image_prompt, on_preview=on_image))["id"]
                     generated += 1
             if fields:
                 operations.append({"op": "update_element", **operation, "fields": fields})
@@ -533,7 +571,7 @@ async def propose(
     return " ".join(answer.summary for answer in answers)[:600], operations
 
 
-async def request_edits(db, ai, request, common, images, selection):
+async def request_edits(db, ai, request, common, images, selection, *, on_text=None):
     values = []
     for slide in selection:
         current = dump(slide)
@@ -549,6 +587,7 @@ async def request_edits(db, ai, request, common, images, selection):
         input=image_message(text, images),
         vision=bool(images),
         max_output_tokens=12000,
+        on_text=on_text,
         instructions=DRAFT_RULES
         + """
 On existing slides prefer minimal field changes using exact slide or object IDs. Use notes alone to update notes.
