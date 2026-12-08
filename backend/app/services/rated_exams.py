@@ -24,11 +24,10 @@ from app.core.config import settings
 from app.core.errors import AppError, ConflictError, InvalidInputError, NotFoundError
 from app.db.supabase import Database
 from app.domain.calibration import (
-    STORED_CHARACTERS,
+    COMPARISON_CHARACTERS,
     Calibration,
     Example,
     build_calibration,
-    clip,
     has_evidence,
     rating_values,
     summarize,
@@ -147,7 +146,7 @@ def question_text(question: dict[str, Any]) -> str:
         parts.append(f"({part.get('label', '')}) {part.get('prompt', '')}")
     for choice in question.get("choices") or []:
         parts.append(f"{choice.get('id', '')}) {choice.get('text', '')}")
-    return clip("\n".join(parts), STORED_CHARACTERS)
+    return "\n".join(parts).strip()
 
 
 class RatedExamService:
@@ -283,7 +282,7 @@ class RatedExamService:
                     "rated_exam_id": exam["id"],
                     "position": index,
                     "label": (question.label or str(index)).strip()[:20] or str(index),
-                    "prompt": clip(question.prompt, STORED_CHARACTERS),
+                    "prompt": question.prompt.strip(),
                     "question_type": question.type,
                     "marks": question.marks if question.marks is not None and 0 <= question.marks < 10_000 else None,
                     "topic": (question.topic or "").strip()[:120] or None,
@@ -456,7 +455,7 @@ class RatedExamService:
         if record.course is None or not record.use_rated_exams:
             return []
         rows, titles = await self._rows_for_course(record.course.id, excluding=record.id)
-        calibration = build_calibration(rows, titles, characters=STORED_CHARACTERS)
+        calibration = build_calibration(rows, titles, characters=COMPARISON_CHARACTERS)
         return [example for level in LEVELS for example in calibration.examples[level]] if calibration else []
 
     async def summary_for_course(self, course_id: str) -> dict[str, Any]:
