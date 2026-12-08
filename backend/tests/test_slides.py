@@ -16,6 +16,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from app.core.config import settings
+from app.core.errors import AIServiceError
 from app.services.assessment_context import AssessmentContextService, DocumentRecord
 from app.services.document_ingestion import DocumentIngestionService, TranscribedPage, Transcription
 from app.services.document_parsers import PDF, parse_document
@@ -183,20 +184,45 @@ def test_the_exam_is_planned_from_every_word_and_written_and_checked_looking_at_
     assert all(any(re.search(r"Week \d\.pdf, Page \d+", label) for label in q["sources"]) for q in exam["questions"])
 
 
-def test_the_plan_is_written_seeing_every_slide_and_every_lectures_knowledge(api, supabase, db_a, ai):
-    assessment = run(seed_assessment(db_a, **A_SETTINGS))
-    week1 = run(seed_document(supabase, db_a, assessment["id"], name="Week 1.pdf", data=lecture(DOCKER)))
-    week2 = run(seed_document(supabase, db_a, assessment["id"], name="Week 2.pdf", data=pdf_bytes(KUBERNETES)))
+def read_both_weeks(supabase, db_a, ai, assessment_id):
+    """Week 1 and Week 2 read, Week 2's lecture knowledge not built (as when another job is still building it)."""
+    week1 = run(seed_document(supabase, db_a, assessment_id, name="Week 1.pdf", data=lecture(DOCKER)))
+    week2 = run(seed_document(supabase, db_a, assessment_id, name="Week 2.pdf", data=pdf_bytes(KUBERNETES)))
     for document in (week1, week2):
         run(DocumentIngestionService(db_a, ai).process(run(AssessmentContextService(db_a).get_document(document["id"]))))
-    # Week 2 is read, but its lecture knowledge isn't built (as when another job is still building it).
     run(db_a.update("documents", {"knowledge": None}, filters=[("id", "eq", week2["id"])]))
+
+
+def test_the_brief_is_written_from_each_lectures_knowledge_and_the_plan_from_every_slide(api, supabase, db_a, ai):
+    assessment = run(seed_assessment(db_a, **A_SETTINGS))
+    read_both_weeks(supabase, db_a, ai, assessment["id"])
     builds = len(ai.calls_for("synthesize_lecture"))
     interpret_and_approve(api, assessment["id"])
-    assert len(ai.calls_for("synthesize_lecture")) == builds + 1  # built before the plan was written
+    assert len(ai.calls_for("synthesize_lecture")) == builds + 1  # built before the brief was written
+
+    # Both lectures have their knowledge now, so the brief is written from their maps (and the excerpts
+    # retrieved for the request): their slides' words aren't sent again.
     written = ai.calls_for("interpret_assessment")[-1]
-    assert all(text in written["input"].split("ALL SLIDES (", 1)[1] for text in KUBERNETES)
-    assert "EVERY SLIDE IS AVAILABLE" in written["instructions"]
+    assert written["input"].count("| lecture_knowledge |") == 2
+    assert "SLIDES (" not in written["input"] and "| slides |" not in written["input"]
+    assert "EVERY LECTURE IS AVAILABLE" in written["instructions"]
+
+    # The planner still gets every word of every slide.
+    generate(api, assessment["id"])
+    assert all(text in ai.calls_for("plan_exam")[-1]["input"].split("ALL SLIDES (", 1)[1] for text in KUBERNETES)
+
+
+def test_a_lecture_without_knowledge_goes_to_the_brief_as_every_word_of_its_slides(api, supabase, db_a, ai):
+    assessment = run(seed_assessment(db_a, **A_SETTINGS))
+    read_both_weeks(supabase, db_a, ai, assessment["id"])
+    ai.on("analyze_lecture_segment", lambda _call: AIServiceError("The AI service is busy."))  # Week 2's can't be built
+    interpret_and_approve(api, assessment["id"])
+
+    written = ai.calls_for("interpret_assessment")[-1]["input"]
+    assert written.count("| lecture_knowledge |") == 1
+    slides = written.split("LECTURE SLIDES (", 1)[1]
+    assert all(text in slides for text in KUBERNETES)
+    assert '"Week 2.pdf"' in slides and '"Week 1.pdf"' not in slides  # Week 1 goes as its map
 
 
 def test_lectures_read_before_their_slides_were_kept_get_them_when_an_exam_is_written(api, supabase, db_a, ai):

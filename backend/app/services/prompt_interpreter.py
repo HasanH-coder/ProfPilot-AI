@@ -53,6 +53,12 @@ SPEC_ENVELOPE_VERSION = 1
 # Set when the professor edits the brief: the structured spec was written with the previous brief and is
 # brought in line with the edited one before anything uses it (see update_spec_to_brief).
 BRIEF_EDITED_KEY = "brief_edited_at"
+# The interpreter gets slides' words only for lectures LECTURE KNOWLEDGE doesn't map yet (see _interpret).
+UNMAPPED_SLIDES_HEADING = (
+    "LECTURE SLIDES (every word of every slide of the lectures that have no LECTURE KNOWLEDGE yet, taken from the "
+    "files themselves; F1, F2… number only the files listed here, so in the brief and the spec name slides by file "
+    "name and page, never by these ids)."
+)
 
 
 def documents_signature(documents: list[DocumentRecord]) -> list[dict[str, Any]]:
@@ -185,17 +191,20 @@ class PromptInterpreterService:
         if run:
             await run.stage("interpreting")
         framer = DataFramer(record.id)
-        excerpts, knowledge, pages = await asyncio.gather(
-            self._excerpts(record, documents), self.context.get_knowledge(documents), self.context.get_pages(documents)
-        )
+        excerpts, knowledge = await asyncio.gather(self._excerpts(record, documents), self.context.get_knowledge(documents))
+        # A lecture with LECTURE KNOWLEDGE is described by its map (every topic, its slides and the levels it
+        # supports), which is all a brief needs; the planner and writers get every word of its slides. Only a
+        # lecture without one is sent as its slides' words, so it's still fully covered.
+        mapped = mapped_ids(documents, knowledge)
+        unmapped = [doc for doc in documents if doc.id not in mapped]
+        pages = await self.context.get_pages(unmapped)
         attachments = [doc for doc in documents if doc.category == "additional_attachment" and doc.processing_status == "ready"]
         # The course material first and the professor's request after it: when the professor changes the request
         # and asks again, the material (most of the input) is read from OpenAI's prompt cache.
         sections = [
-            render_material_overview(documents, framer, mapped=mapped_ids(documents, knowledge)),
+            render_material_overview(documents, framer, mapped=mapped),
             render_inventory(documents, knowledge, framer),
-            # Every word of every slide: the authority on what each lecture contains (see slides.py).
-            render_all_slides(SlideIndex.build(documents, pages), framer),
+            render_all_slides(SlideIndex.build(unmapped, pages), framer, heading=UNMAPPED_SLIDES_HEADING),
             render_style_profile(style, framer),
             render_level_definitions(definitions, framer),
             render_calibration(calibration, framer),
