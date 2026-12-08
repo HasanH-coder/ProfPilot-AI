@@ -184,7 +184,8 @@ export function PreviousExamsPanel({ courseId, courseCode, professorId, initialF
   const toggle = (id: string) => setOpenId((current) => (current === id ? null : id));
 
   return (
-    <section className="overflow-hidden rounded-2xl border bg-card shadow-sm">
+    // The Home page links here (#course-<id>).
+    <section id={`course-${courseId}`} className="scroll-mt-24 overflow-hidden rounded-2xl border bg-card shadow-sm">
       <div className="border-b bg-gradient-to-br from-primary/[0.08] via-card to-card px-5 py-4">
         <h3 id={titleId} className="font-heading text-lg font-semibold">{courseCode}</h3>
         <p className="text-xs text-muted-foreground">
