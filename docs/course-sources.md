@@ -51,4 +51,4 @@ Easy, medium and hard are defined by results: the share of a professor's student
 
 - **Each professor's own.** Rated exams, ratings and courses are rows of one professor (Row Level Security on `professor_id`). Two professors teaching the same course each have their own course row, so neither ever sees, nor is calibrated by, the other's ratings.
 
-Apply the migration after the existing ones.
+Apply the migration after the existing ones, then `20261208120000_rated_exams_update_check.sql` (a changed rated exam must still point only at the professor's own course, file and assessment).
