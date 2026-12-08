@@ -336,7 +336,7 @@ class QuestionPlanService:
             for question in plan.questions:
                 if question.number not in kept:
                     question.professor_question = ""
-            final = fit_points(keep_questions(plan, kept, state.plan), ctx.spec.total_points, set(kept))
+            final = fit_points(keep_questions(plan, kept, state.plan), ctx.spec.total_points, set(kept), style=ctx.style_numbers)
             final = planner.order(final, ctx, set(kept))
             state.status, state.touched = "ready", []
             await self._apply(assessment_id, state, final)
