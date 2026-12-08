@@ -150,7 +150,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "intended_answer": None,
         "choice_errors": None,
     },
-    "rated_questions": {"predicted_difficulty": None},
+    "rated_questions": {"predicted_difficulty": None, "choices": None, "choice_counts": None},
     "question_revisions": {"instruction": None},
     "ai_runs": {
         "exam_id": None,

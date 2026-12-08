@@ -14,9 +14,18 @@ def run(coroutine):
 
 
 QUESTIONS = [
-    ExtractedQuestion(label="1", prompt="Define overfitting.", type="short_answer", marks=5, topic="Generalisation"),
-    ExtractedQuestion(label="2", prompt="Derive the gradient of the squared loss.", type="problem", marks=10, topic="Regression"),
-    ExtractedQuestion(label="3", prompt="Which is a regulariser? A) L2 B) ReLU", type="mcq", marks=2, topic="Regularisation"),
+    ExtractedQuestion(label="1", prompt="Define overfitting.", type="short_answer", marks=5, topic="Generalisation", choices=[]),
+    ExtractedQuestion(
+        label="2", prompt="Derive the gradient of the squared loss.", type="problem", marks=10, topic="Regression", choices=[]
+    ),
+    ExtractedQuestion(
+        label="3",
+        prompt="Which is a regulariser? A) L2 B) ReLU",
+        type="mcq",
+        marks=2,
+        topic="Regularisation",
+        choices=["A)", "B)"],
+    ),
 ]
 
 
@@ -287,7 +296,7 @@ def test_two_professors_teaching_the_same_course_never_share_ratings(api, ai, db
 
 
 def _q(label: str, prompt: str) -> ExtractedQuestion:
-    return ExtractedQuestion(label=label, prompt=prompt, type="short_answer", marks=None, topic="t")
+    return ExtractedQuestion(label=label, prompt=prompt, type="short_answer", marks=None, topic="t", choices=[])
 
 
 def test_a_short_exam_is_read_in_one_part():
@@ -354,3 +363,119 @@ def test_every_question_of_a_long_previous_exam_is_listed(api, ai, db_a):
         ("2", "Derive the gradient."),
         ("3", "Name a regulariser."),
     ]
+
+
+# -- How many students picked each choice -------------------------------------------------------------------------
+
+
+def _save(api, exam_id: str, *ratings: dict):
+    return api.put(f"/api/rated-exams/{exam_id}/ratings", json={"ratings": list(ratings)}, headers=auth())
+
+
+def test_the_choices_of_a_previous_exams_question_are_its_printed_letters(api, ai, db_a):
+    course = run(seed_course(db_a))
+    document = seed_previous_exam(db_a, course["id"])
+    unlisted = ExtractedQuestion(label="4", prompt="Pick one. a) x b) y c) z", type="mcq", marks=1, topic="t", choices=[])
+    listing(ai, [*QUESTIONS, unlisted])
+    exam = create(api, document["id"]).json()
+    by_label = {q["label"]: q for q in exam["questions"]}
+    assert [c["id"] for c in by_label["3"]["choices"]] == ["A", "B"]
+    assert by_label["3"]["choices"][0] == {"id": "A", "text": None, "correct": None, "error": None}
+    # A multiple-choice question whose letters weren't read offers A to E; any other question has no choices.
+    assert [c["id"] for c in by_label["4"]["choices"]] == ["A", "B", "C", "D", "E"]
+    assert by_label["1"]["choices"] is None and by_label["1"]["choiceCounts"] is None
+
+
+def test_counts_per_choice_are_saved_kept_and_cleared(api, ai, db_a):
+    course = run(seed_course(db_a))
+    document = seed_previous_exam(db_a, course["id"])
+    listing(ai)
+    exam = create(api, document["id"]).json()
+    mcq = exam["questions"][2]["id"]
+
+    saved = _save(api, exam["id"], {"questionId": mcq, "percentCorrect": 95, "choiceCounts": {"b": 2, "A": 38}})
+    assert saved.status_code == 200
+    question = saved.json()["questions"][2]
+    # By choice id, in the choices' order, whole numbers kept whole.
+    assert question["choiceCounts"] == {"A": 38, "B": 2}
+    assert list(question["choiceCounts"]) == ["A", "B"]
+
+    # A rating that leaves the counts out keeps them; null clears them, as do only zeros.
+    kept = _save(api, exam["id"], {"questionId": mcq, "percentCorrect": 90}).json()["questions"][2]
+    assert kept["choiceCounts"] == {"A": 38, "B": 2} and kept["percentCorrect"] == 90
+    zeros = _save(api, exam["id"], {"questionId": mcq, "choiceCounts": {"A": 0, "B": 0}}).json()["questions"][2]
+    assert zeros["choiceCounts"] is None
+    _save(api, exam["id"], {"questionId": mcq, "choiceCounts": {"A": 60.5, "B": 39.5}})
+    cleared = _save(api, exam["id"], {"questionId": mcq, "choiceCounts": None}).json()["questions"][2]
+    assert cleared["choiceCounts"] is None
+
+
+def test_counts_must_fit_the_question(api, ai, db_a):
+    course = run(seed_course(db_a))
+    document = seed_previous_exam(db_a, course["id"])
+    listing(ai)
+    exam = create(api, document["id"]).json()
+    short, _, mcq = (q["id"] for q in exam["questions"])
+
+    no_such_choice = _save(api, exam["id"], {"questionId": mcq, "choiceCounts": {"A": 3, "C": 1}})
+    assert no_such_choice.status_code == 422 and "has no choice C" in no_such_choice.json()["error"]["message"]
+    not_mcq = _save(api, exam["id"], {"questionId": short, "choiceCounts": {"A": 3}})
+    assert not_mcq.status_code == 422 and "isn't multiple choice" in not_mcq.json()["error"]["message"]
+    assert _save(api, exam["id"], {"questionId": mcq, "choiceCounts": {"A": -1}}).status_code == 422
+    # Nothing was written by a refused save.
+    assert all(q["choiceCounts"] is None for q in api.get(f"/api/rated-exams/{exam['id']}", headers=auth()).json()["questions"])
+
+
+def test_an_exam_profpilot_wrote_shows_each_wrong_choices_error_beside_its_count(api, supabase, db_a, ai):
+    from app.services.rated_exams import RatedExamService
+    from tests.test_revisions import ready_exam, write_all_keys
+    from tests.test_workflow import A_SETTINGS
+
+    def generated():
+        exams = api.get(f"/api/courses/{course['id']}/rated-exams", headers=auth()).json()
+        return next(e for e in exams if e["origin"] == "generated")
+
+    course = run(seed_course(db_a))
+    # Written without keys, so each wrong choice's writer names the error behind it; then keyed, and recorded again
+    # (nothing entered yet, so the record follows the exam).
+    exam = ready_exam(api, supabase, db_a, keys=False, **{**A_SETTINGS, "course_id": course["id"]})
+    write_all_keys(api, exam["id"])
+    run(RatedExamService(db_a).sync_generated(generated()["assessmentId"]))
+    rated = generated()
+    mcq = next(q for q in rated["questions"] if q["questionType"] == "mcq")
+    choices = mcq["choices"]
+    # The choice its writer meant as correct, and the error named behind every other one.
+    assert sum(1 for c in choices if c["correct"]) == 1
+    assert all(c["text"] for c in choices)
+    assert all(c["error"] and not c["correct"] for c in choices if not c["correct"])
+    assert all(c["error"] is None for c in choices if c["correct"])
+
+    counts = {c["id"]: 1 if not c["correct"] else 40 for c in choices}
+    saved = _save(api, rated["id"], {"questionId": mcq["id"], "choiceCounts": counts})
+    assert saved.status_code == 200
+
+    # Counts are the professor's work: writing the exam's record again leaves them as entered.
+    run(RatedExamService(db_a).sync_generated(rated["assessmentId"]))
+    again = api.get(f"/api/rated-exams/{rated['id']}", headers=auth()).json()
+    assert next(q for q in again["questions"] if q["id"] == mcq["id"])["choiceCounts"] == counts
+
+
+def test_choice_labels_and_the_key_of_a_written_question():
+    from app.domain.choice_counts import choice_label, generated_choices, listed_choices
+
+    assert [choice_label(label) for label in ["(b)", "b)", "B.", " c: "]] == ["B", "B", "B", "C"]
+    assert listed_choices(["a)", "A.", "b)", ""]) == [{"id": "A"}, {"id": "B"}]
+    assert listed_choices([]) is None
+    question = {
+        "type": "mcq",
+        "choices": [{"id": "A", "text": "0.5"}, {"id": "B", "text": "0.73"}],
+        "correct_choice": "B",
+        "intended_answer": "0.5",
+        "choice_errors": {"0.5": "Forgot to apply the sigmoid", "0.73": "unused"},
+    }
+    # The written key wins over the intended answer; the key carries no error.
+    assert generated_choices(question) == [
+        {"id": "A", "text": "0.5", "correct": False, "error": "Forgot to apply the sigmoid"},
+        {"id": "B", "text": "0.73", "correct": True, "error": None},
+    ]
+    assert generated_choices({**question, "type": "short_answer"}) is None
