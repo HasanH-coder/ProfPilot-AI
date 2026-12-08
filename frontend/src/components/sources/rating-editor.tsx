@@ -68,6 +68,7 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => Object.fromEntries(saved));
   const [saving, setSaving] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const [confirming, setConfirming] = useState<Set<string>>(() => new Set());
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const draft = (question: RatedQuestion): Draft =>
@@ -97,13 +98,34 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
     }
   }
 
-  /** Makes every pending suggestion the professor's own choice, for them to review and save. */
-  function acceptAll() {
+  /**
+   * Makes ProfPilot's level the professor's own rating for these questions and saves it at once, so a confirmed
+   * level counts even if the editor is closed without pressing Save. Other unsaved changes stay as they are.
+   */
+  async function confirm(questions: RatedQuestion[]) {
+    const ids = questions.map((question) => question.id);
     setMessage(null);
+    setConfirming((current) => new Set([...current, ...ids]));
+    // Shown as chosen straight away; if the save fails it stays as an unsaved change for Save to retry.
     setDrafts((current) => ({
       ...current,
-      ...Object.fromEntries(pending.map((question) => [question.id, { ...draft(question), level: question.difficulty }])),
+      ...Object.fromEntries(questions.map((question) => [question.id, { ...draft(question), level: question.difficulty }])),
     }));
+    try {
+      const ratings: QuestionRating[] = questions.map((question) => ({
+        questionId: question.id,
+        percentCorrect: null,
+        difficulty: question.difficulty,
+      }));
+      const reply = await apiRequest<RatedExam>(`/api/rated-exams/${exam.id}/ratings`, { method: "PUT", body: { ratings } });
+      // The saved exam now holds these levels, so their drafts match it and are no longer unsaved changes.
+      onSaved(reply);
+      setMessage({ kind: "ok", text: questions.length === 1 ? "Level confirmed." : `${questions.length} levels confirmed.` });
+    } catch (error) {
+      setMessage({ kind: "error", text: errorMessage(error, "The level couldn't be saved. Press Save to try again.") });
+    } finally {
+      setConfirming((current) => new Set([...current].filter((id) => !ids.includes(id))));
+    }
   }
 
   async function save() {
@@ -140,12 +162,12 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
         </p>
         {!uploaded && pending.length > 0 && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={acceptAll} disabled={saving}>
+            <Button type="button" size="sm" variant="outline" onClick={() => void confirm(pending)} disabled={saving || confirming.size > 0}>
               <CheckCheck /> Confirm all {pending.length} {pending.length === 1 ? "level" : "levels"}
             </Button>
             <span>
-              Levels ProfPilot expected don&apos;t count until you check them. Tick a question when its level matches how
-              your students found it; it then counts as your rating once you save.
+              Levels ProfPilot expected don&apos;t count until you check them. Confirm a question when its level matches how
+              your students found it; it is saved as your rating straight away.
             </span>
           </div>
         )}
@@ -158,11 +180,17 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
               </Button>
             )}
             {pending.length > 0 && (
-              <Button type="button" size="sm" variant="outline" onClick={acceptAll} disabled={suggesting || saving}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void confirm(pending)}
+                disabled={suggesting || saving || confirming.size > 0}
+              >
                 <CheckCheck /> Accept all {pending.length} {pending.length === 1 ? "suggestion" : "suggestions"}
               </Button>
             )}
-            <span>Suggestions are ProfPilot&apos;s guesses: they count as your ratings only once you accept and save them.</span>
+            <span>Suggestions are ProfPilot&apos;s guesses: they count as your ratings only once you accept them.</span>
           </div>
         )}
       </div>
@@ -229,10 +257,14 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
                       size="sm"
                       variant="outline"
                       aria-label={`Confirm ${LEVEL_LABELS[predicted]} for question ${question.label}`}
-                      onClick={() => setDraft(question, { ...current, level: predicted })}
+                      onClick={() => void confirm([question])}
+                      disabled={saving || confirming.has(question.id)}
                     >
                       <Check /> Confirm
                     </Button>
+                  )}
+                  {confirming.has(question.id) && (
+                    <LoaderCircle className="size-3.5 animate-spin text-muted-foreground" aria-label="Saving the level" />
                   )}
                 </div>
                 <p className="text-[11px] text-muted-foreground" aria-live="polite">

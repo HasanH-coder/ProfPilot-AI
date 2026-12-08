@@ -64,22 +64,14 @@ test("suggesting levels asks ProfPilot only for the unrated questions", async ()
   expect(onSaved).toHaveBeenCalledWith(suggested);
 });
 
-test("accepting all suggestions makes them ratings to save, and nothing is saved before", async () => {
-  vi.mocked(apiRequest).mockResolvedValueOnce(suggested);
+test("accepting all suggestions saves them as ratings at once", async () => {
   await render(<RatingEditor exam={suggested} onSaved={vi.fn()} />);
 
   await expect.element(page.getByText("ProfPilot's suggestion: choose a level to accept it").first()).toBeVisible();
   await expect.element(page.getByRole("button", { name: /Suggest levels/ })).not.toBeInTheDocument();
-  await expect.element(page.getByRole("button", { name: "Save ratings" })).toBeDisabled();
+  expect(apiRequest).not.toHaveBeenCalled();
 
   await page.getByRole("button", { name: "Accept all 2 suggestions" }).click();
-
-  expect(apiRequest).not.toHaveBeenCalled();
-  await expect.element(page.getByRole("button", { name: /Accept all/ })).not.toBeInTheDocument();
-  const q2 = page.getByRole("group", { name: "Level of question 2" });
-  await expect.element(q2.getByRole("button", { name: "Hard" })).toHaveAttribute("aria-pressed", "true");
-
-  await page.getByRole("button", { name: "Save 2 ratings" }).click();
 
   expect(apiRequest).toHaveBeenCalledWith("/api/rated-exams/exam-1/ratings", {
     method: "PUT",
@@ -90,14 +82,22 @@ test("accepting all suggestions makes them ratings to save, and nothing is saved
       ],
     },
   });
+  await expect.element(page.getByRole("button", { name: /Accept all/ })).not.toBeInTheDocument();
+  const q2 = page.getByRole("group", { name: "Level of question 2" });
+  await expect.element(q2.getByRole("button", { name: "Hard" })).toHaveAttribute("aria-pressed", "true");
+  await expect.element(page.getByRole("status")).toHaveTextContent("2 levels confirmed.");
 });
 
-test("a professor's own choice on one question is kept when they accept the rest", async () => {
+test("a professor's own choice on one question is kept, unsaved, when they accept the rest", async () => {
   await render(<RatingEditor exam={suggested} onSaved={vi.fn()} />);
 
   await page.getByRole("group", { name: "Level of question 2" }).getByRole("button", { name: "Easy" }).click();
   await page.getByRole("button", { name: "Accept all 1 suggestion" }).click();
 
+  expect(apiRequest).toHaveBeenCalledWith("/api/rated-exams/exam-1/ratings", {
+    method: "PUT",
+    body: { ratings: [{ questionId: "q3", percentCorrect: null, difficulty: "medium" }] },
+  });
   await expect.element(page.getByRole("group", { name: "Level of question 2" }).getByRole("button", { name: "Easy" })).toHaveAttribute(
     "aria-pressed",
     "true",
@@ -118,12 +118,10 @@ test("rating a multiple-choice question has no option inputs and leaves its save
     choices: [choice("A"), choice("B")],
     choiceCounts: { A: 30, B: 10 },
   });
-  vi.mocked(apiRequest).mockResolvedValueOnce(suggested);
   await render(<RatingEditor exam={{ ...suggested, questions: [mcq] }} onSaved={vi.fn()} />);
 
   await expect.element(page.getByRole("spinbutton", { name: /students who picked choice/i })).not.toBeInTheDocument();
   await page.getByRole("button", { name: "Accept all 1 suggestion" }).click();
-  await page.getByRole("button", { name: "Save 1 rating" }).click();
 
   expect(apiRequest).toHaveBeenCalledWith("/api/rated-exams/exam-1/ratings", {
     method: "PUT",
@@ -138,20 +136,40 @@ const written: RatedExam = {
   assessmentId: "a-1",
 };
 
-test("ticking a level ProfPilot expected makes it the professor's rating to save", async () => {
-  await render(<RatingEditor exam={written} onSaved={vi.fn()} />);
+test("confirming a level ProfPilot expected saves it as the professor's rating straight away", async () => {
+  const confirmed: RatedExam = {
+    ...written,
+    ratedCount: 2,
+    questions: written.questions.map((item) => (item.id === "q2" ? { ...item, basis: "rated" } : item)),
+  };
+  vi.mocked(apiRequest).mockResolvedValueOnce(confirmed);
+  const onSaved = vi.fn();
+  await render(<RatingEditor exam={written} onSaved={onSaved} />);
 
-  await expect.element(page.getByRole("button", { name: "Save ratings" })).toBeDisabled();
   await page.getByRole("button", { name: "Confirm Hard for question 2" }).click();
 
+  expect(apiRequest).toHaveBeenCalledWith("/api/rated-exams/exam-1/ratings", {
+    method: "PUT",
+    body: { ratings: [{ questionId: "q2", percentCorrect: null, difficulty: "hard" }] },
+  });
+  expect(onSaved).toHaveBeenCalledWith(confirmed);
   await expect.element(page.getByRole("group", { name: "Level of question 2" }).getByRole("button", { name: "Hard" })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
   await expect.element(page.getByRole("button", { name: "Confirm Hard for question 2" })).not.toBeInTheDocument();
-  await page.getByRole("button", { name: "Save 1 rating" }).click();
+  await expect.element(page.getByRole("status")).toHaveTextContent("Level confirmed.");
+});
 
-  expect(apiRequest).toHaveBeenCalledWith("/api/rated-exams/exam-1/ratings", {
+test("a confirmed level that couldn't be saved stays as a change for Save to retry", async () => {
+  vi.mocked(apiRequest).mockRejectedValueOnce(new Error("offline"));
+  await render(<RatingEditor exam={written} onSaved={vi.fn()} />);
+
+  await page.getByRole("button", { name: "Confirm Hard for question 2" }).click();
+
+  await expect.element(page.getByRole("status")).toHaveTextContent("The level couldn't be saved. Press Save to try again.");
+  await page.getByRole("button", { name: "Save 1 rating" }).click();
+  expect(apiRequest).toHaveBeenLastCalledWith("/api/rated-exams/exam-1/ratings", {
     method: "PUT",
     body: { ratings: [{ questionId: "q2", percentCorrect: null, difficulty: "hard" }] },
   });
@@ -161,7 +179,6 @@ test("confirming all levels of an exam ProfPilot wrote leaves the ones with resu
   await render(<RatingEditor exam={written} onSaved={vi.fn()} />);
 
   await page.getByRole("button", { name: "Confirm all 2 levels" }).click();
-  await page.getByRole("button", { name: "Save 2 ratings" }).click();
 
   expect(apiRequest).toHaveBeenCalledWith("/api/rated-exams/exam-1/ratings", {
     method: "PUT",
