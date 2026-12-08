@@ -155,17 +155,14 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
       <div className="rounded-lg bg-muted/40 p-3 text-xs text-muted-foreground">
         <p className="font-medium text-foreground">How hard was each question for your students?</p>
         <p className="mt-1">
-          Enter the share of students who answered it correctly (for a question with several marks, the class average
-          as a share of its marks) and ProfPilot fills in the level. You can still pick a different level if you know
-          better, or pick one without a number.
+          Enter the percentage correct, or pick a level. For questions with several marks, use the class average
+          as a percentage of the available marks.
         </p>
         <p className="mt-1">
           {LEVELS.map((level) => `${LEVEL_LABELS[level]}: ${LEVEL_RANGES[level]}`).join(" · ")}
         </p>
         <p className="mt-1">
-          For a multiple-choice question you can also enter how many students picked each choice (or what share). A
-          wrong choice picked by under {RARELY_PICKED_PERCENT}% of them is flagged: a distractor almost nobody picks
-          does no work.
+          Responses by choice are optional. ProfPilot flags wrong choices picked by under {RARELY_PICKED_PERCENT}% of students.
         </p>
         {!uploaded && pending.length > 0 && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -196,7 +193,7 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
         )}
       </div>
 
-      <ol className="divide-y rounded-xl border">
+      <ol className="space-y-3">
         {exam.questions.map((question) => {
           const current = draft(question);
           const share = parsePercent(current.percent);
@@ -206,21 +203,12 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
           const overridden = computed !== null && shown !== null && shown !== computed;
           const basis = overridden ? "overridden" : computed && shown === computed ? "measured" : shown ? "rated" : predicted ? "predicted" : null;
           return (
-            <li key={question.id} className="grid gap-3 p-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-              <div className="min-w-0">
-                <RatedQuestionPreview question={question} />
-                {question.choices && (
-                  <ChoiceCounts
-                    question={question}
-                    counts={current.counts}
-                    onChange={(counts) => setDraft(question, { ...current, counts })}
-                  />
-                )}
-              </div>
-              <div className="flex flex-col gap-2 sm:items-end">
+            <li key={question.id} className="grid min-w-0 gap-3 rounded-xl border bg-card p-4 sm:gap-4 sm:p-5">
+              <RatedQuestionPreview question={question} />
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <span className="sr-only sm:not-sr-only">% correct</span>
+                    <span>% correct</span>
                     <Input
                       type="number"
                       inputMode="decimal"
@@ -288,6 +276,13 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
                   {question.predictedDifficulty && basis !== "predicted" && ` · ProfPilot expected ${LEVEL_LABELS[question.predictedDifficulty]}`}
                 </p>
               </div>
+              {question.choices && (
+                <ChoiceCounts
+                  question={question}
+                  counts={current.counts}
+                  onChange={(counts) => setDraft(question, { ...current, counts })}
+                />
+              )}
             </li>
           );
         })}
@@ -330,45 +325,44 @@ function ChoiceCounts({ question, counts, onChange }: ChoiceCountsProps) {
   const choices = question.choices ?? [];
   const shares = choiceShares(choices, Object.fromEntries(Object.entries(counts).map(([id, text]) => [id, parseCount(text)])));
   return (
-    <fieldset className="mt-2 rounded-lg border p-2">
-      <legend className="px-1 text-[11px] text-muted-foreground">Students who picked each choice (number or %)</legend>
-      <ul className="space-y-1.5">
+    <fieldset className="min-w-0 border-t pt-3" aria-label="Responses by choice">
+      <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
+        <span className="font-semibold">Responses by choice</span>
+        <span className="text-muted-foreground">Count or %</span>
+      </div>
+      <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] items-start gap-x-4 gap-y-3">
         {shares.map(({ choice, share, flag }) => {
           const text = counts[choice.id] ?? "";
           const bad = Number.isNaN(parseCount(text));
           return (
-            <li key={choice.id} className="text-xs">
-              <div className="flex flex-wrap items-center gap-2">
+            <li key={choice.id} className="min-w-0 space-y-1 text-xs">
+              <div className="flex items-center gap-2">
                 <span className="w-5 shrink-0 font-medium">{choice.id}</span>
-                {choice.text !== null && (
-                  <span className="min-w-0 flex-1 truncate" title={choice.text}>
-                    {choice.text}
-                  </span>
-                )}
-                {choice.correct && (
-                  <Badge variant="secondary" className="text-[10px]">
-                    Correct
-                  </Badge>
-                )}
                 <Input
                   type="number"
                   inputMode="decimal"
                   min={0}
                   step="any"
-                  className="h-7 w-20"
+                  className="min-w-0 max-w-24 flex-1"
                   value={text}
                   aria-label={`Students who picked choice ${choice.id} of question ${question.label}`}
                   aria-invalid={bad}
                   onChange={(event) => onChange({ ...counts, [choice.id]: event.target.value })}
                 />
-                <span className="w-12 text-right text-muted-foreground tabular-nums">{share !== null ? formatShare(share) : ""}</span>
+                {share !== null && <span className="shrink-0 text-muted-foreground tabular-nums">{formatShare(share)}</span>}
               </div>
+              {(choice.text !== null || choice.correct) && (
+                <div className="flex flex-wrap items-start gap-1 break-words text-muted-foreground">
+                  {choice.text !== null && <span className="line-clamp-2" title={choice.text}>{choice.text}</span>}
+                  {choice.correct && <Badge variant="secondary" className="text-[10px]">Correct</Badge>}
+                </div>
+              )}
               {choice.error && (
-                <p className="mt-0.5 pl-7 text-[11px] text-muted-foreground">Meant to catch: {choice.error}</p>
+                <p className="text-[11px] text-muted-foreground">Meant to catch: {choice.error}</p>
               )}
               {flag && (
-                <p className="mt-0.5 inline-flex items-center gap-1 pl-7 text-[11px] text-amber-700 dark:text-amber-400">
-                  <TriangleAlert className="size-3" />
+                <p className="flex items-start gap-1 text-[11px] text-amber-700 dark:text-amber-400">
+                  <TriangleAlert className="mt-0.5 size-3 shrink-0" />
                   {flag === "rare_key"
                     ? `Under ${RARELY_PICKED_PERCENT}% chose the answer marked correct: check the key.`
                     : `Rarely picked distractor: under ${RARELY_PICKED_PERCENT}% of students chose it, so it does little work.`}
