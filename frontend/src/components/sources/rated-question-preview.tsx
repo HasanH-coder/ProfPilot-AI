@@ -33,9 +33,9 @@ function PreviewText({ question }: { question: RatedQuestion }) {
       {choices.length > 0 && (
         <ol aria-label="Answer choices" className="mt-4 space-y-2">
           {choices.map(({ label, text }) => (
-            <li key={label} className="flex items-start gap-3 rounded-lg border px-3 py-2.5">
+            <li key={label} className="flex items-center gap-3 rounded-lg border px-3 py-2.5">
               <span className="grid size-6 shrink-0 place-items-center rounded bg-muted text-xs font-semibold">{label}</span>
-              <QuestionText text={text} className="flex-1" />
+              <QuestionText text={text} className="flex-1" inlineMath />
             </li>
           ))}
         </ol>
@@ -65,7 +65,10 @@ export function RatedQuestionPreview({ question }: { question: RatedQuestion }) 
         </span>
         <Expand aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground group-hover:text-primary" />
       </DialogTrigger>
-      <DialogContent className="workspace-theme max-h-[85svh] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 shadow-xl sm:max-w-2xl">
+      <DialogContent
+        className="workspace-theme max-h-[85svh] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 shadow-xl sm:max-w-2xl"
+        overlayClassName="bg-black/25 supports-backdrop-filter:backdrop-blur-none"
+      >
         <div className="flex items-start gap-3 border-b py-4 pr-12 pl-5 sm:py-5 sm:pl-7">
           <FileText aria-hidden="true" className="mt-0.5 size-6 shrink-0 text-primary" />
           <div className="min-w-0 space-y-1">
