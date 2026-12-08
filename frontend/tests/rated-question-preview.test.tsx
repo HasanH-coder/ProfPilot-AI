@@ -49,3 +49,17 @@ test("the question preview shows the stored choices and preserves unsaved rating
   await expect.element(page.getByRole("button", { name: "Save 1 rating" })).toBeEnabled();
   expect(apiRequest).not.toHaveBeenCalled();
 });
+
+test("formula choices render inline next to their labels", async () => {
+  const question = {
+    ...exam.questions[0],
+    prompt: "Which value of β should be used? (a) β < 1 (b) β = 1 (c) β > 1 (d) β = 0 (e) None of the above",
+  };
+  await render(<RatingEditor exam={{ ...exam, questions: [question] }} onSaved={vi.fn()} />);
+  await page.getByRole("button", { name: "Preview question 3" }).click();
+  const choices = page.getByRole("list", { name: "Answer choices" });
+
+  await expect.element(choices.getByText("None of the above")).toBeVisible();
+  expect(choices.element().querySelectorAll(".exam-inline-math")).toHaveLength(4);
+  expect(choices.element().querySelectorAll(".exam-display-math")).toHaveLength(0);
+});
