@@ -3,6 +3,7 @@
 import { Check, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import { RatedQuestionPreview } from "@/components/sources/rated-question-preview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -109,15 +110,7 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
           const basis = overridden ? "overridden" : computed && shown === computed ? "measured" : shown ? "rated" : predicted ? "predicted" : null;
           return (
             <li key={question.id} className="grid gap-3 p-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-muted-foreground">
-                  Question {question.label}
-                  {question.questionType ? ` · ${question.questionType.replace("_", " ")}` : ""}
-                  {question.marks !== null ? ` · ${question.marks} ${question.marks === 1 ? "mark" : "marks"}` : ""}
-                  {question.topic ? ` · ${question.topic}` : ""}
-                </p>
-                <p className="mt-1 line-clamp-3 text-sm whitespace-pre-line" title={question.prompt}>{question.prompt}</p>
-              </div>
+              <RatedQuestionPreview question={question} />
               <div className="flex flex-col gap-2 sm:items-end">
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
