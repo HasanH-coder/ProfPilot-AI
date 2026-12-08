@@ -751,11 +751,15 @@ QUESTIONS_ONLY = (
     "to a student who knows the idea, and every other question has one defensible answer a marker can "
     "check, with everything needed to reach it."
 )
-# Every writer of a question without its key records the choice it meant as correct (see key_check.py).
-INTENDED_CHOICE = (
-    "INTENDED CHOICE. Set intended_choice to the id of the one correct choice of a multiple-choice question, "
-    "as you wrote it, and to null for any other question. Students never see it: the answer key, written "
-    "later and separately, is checked against it."
+# Every writer of a question without its key records the choice it meant as correct (see key_check.py) and the
+# student error behind each other choice (shown to the professor).
+WRITER_INTENT = (
+    "INTENDED CHOICE AND CHOICE ERRORS. Set intended_choice to the id of the one correct choice of a multiple-choice "
+    "question, as you wrote it, and to null for any other question. Students never see it: the answer key, written "
+    "later and separately, is checked against it. In choice_errors, give each wrong choice's id and, in a short "
+    "phrase, the misconception or slip that leads a student to it ('forgot to apply the sigmoid', 'used the "
+    "probability of the other class'); choice_errors is null for any other question. A wrong choice that no real "
+    "error leads to is weak: replace it with one that does."
 )
 
 
@@ -774,7 +778,7 @@ def generator_instructions(framer: DataFramer, *, choices: int = 4, keys: bool =
             "(cognitive_level) and points, and follow the ExamSpec and enhanced prompt."
         ),
         "" if keys else QUESTIONS_ONLY,
-        "" if keys else INTENDED_CHOICE,
+        "" if keys else WRITER_INTENT,
         "SECTIONS AND CASES. Each planned question shows its section in brackets, and THE SECTIONS shows what "
         "students read under each section heading, just before its questions. When that text is a case (a "
         "scenario with its data), write the question on the case: use its facts and data exactly as given, "
@@ -908,7 +912,7 @@ def variant_instructions(framer: DataFramer) -> str:
         "of choices. A question shown under a case (a section's scenario, printed once for every version) "
         "keeps using that case exactly as written: vary what the question itself adds, its wording and its "
         "choices, never the case.",
-        INTENDED_CHOICE,
+        WRITER_INTENT,
         FORMULA_FIDELITY,
         DIFFICULTY_GUIDE,
         DIFFICULTY_WRITING,
@@ -1008,7 +1012,7 @@ def reviser_instructions(framer: DataFramer) -> str:
         "question genuinely assesses. Summarise what changed in change_summary.",
         "If the instruction asks for something impossible or unsafe for an exam, make the "
         "closest reasonable change and explain it in change_summary.",
-        INTENDED_CHOICE,
+        WRITER_INTENT,
         FORMULA_FIDELITY,
         DIFFICULTY_GUIDE,
         DIFFICULTY_WRITING,
@@ -1056,6 +1060,20 @@ def blind_solver_instructions(framer: DataFramer) -> str:
         "Set more_than_one_defensible to true only when a well-prepared student could defend two choices as "
         "correct, or none, from the material as written.",
         FORMULA_FIDELITY,
+    )
+
+
+def difficulty_comparison_instructions(framer: DataFramer) -> str:
+    """Comparing one new question with each of the professor's rated questions (see difficulty_check.py)."""
+    return preamble(
+        framer,
+        "TASK. You compare how hard exam questions are for the students of one course. You are given one new "
+        "question and a numbered list of the professor's earlier questions. For each earlier question, decide "
+        "whether the new question asks more of a student ('harder'), less ('easier') or about the same ('same'). "
+        "Judge what a student must do to answer correctly: the steps to work through, the ideas to connect, how "
+        "unfamiliar the situation is, and how close the wrong choices are to the right one. Ignore length, topic "
+        "and question type, which don't make a question harder. Give exactly one judgement per earlier question, "
+        "by its number.",
     )
 
 

@@ -148,7 +148,9 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "status": "draft",
         "needs_solution_review": False,
         "intended_answer": None,
+        "choice_errors": None,
     },
+    "rated_questions": {"predicted_difficulty": None},
     "question_revisions": {"instruction": None},
     "ai_runs": {
         "exam_id": None,
@@ -659,9 +661,9 @@ class FakeAI:
         call["model"] = model
         call["cache_key"] = _.get("cache_key")
         self.calls.append(call)
-        if purpose == "check_answer_keys" and purpose not in self.handlers:
-            # A test that doesn't script the blind key check sees it unavailable: keys are written unchecked.
-            raise AIServiceError("No answer-key check scripted.", code="ai_unavailable")
+        if purpose in ("check_answer_keys", "compare_difficulty") and purpose not in self.handlers:
+            # A test that doesn't script a check sees it unavailable, like a busy AI: the work goes on unchecked.
+            raise AIServiceError(f"No {purpose} scripted.", code="ai_unavailable")
         if purpose not in self.handlers:
             raise AssertionError(f"FakeAI has no handler for {purpose!r}")
         result = self.handlers[purpose](call)

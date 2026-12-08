@@ -18,6 +18,8 @@ export type RatedQuestion = {
   percentCorrect: number | null;
   difficulty: Level | null;
   basis: Basis | null;
+  /** For a question ProfPilot wrote: the level it expected, kept once the professor enters how students did. */
+  predictedDifficulty: Level | null;
 };
 
 export type RatedExam = {

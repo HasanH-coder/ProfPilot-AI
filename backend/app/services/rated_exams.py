@@ -23,7 +23,17 @@ from app.ai.prompts import DataFramer, rated_exam_instructions
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, InvalidInputError, NotFoundError
 from app.db.supabase import Database
-from app.domain.calibration import STORED_CHARACTERS, Calibration, build_calibration, clip, has_evidence, rating_values, summarize
+from app.domain.calibration import (
+    STORED_CHARACTERS,
+    Calibration,
+    Example,
+    build_calibration,
+    clip,
+    has_evidence,
+    rating_values,
+    summarize,
+)
+from app.domain.difficulty_scale import LEVELS
 from app.schemas.ai import ExtractedExam, ExtractedQuestion
 from app.schemas.common import parse_id
 from app.schemas.rated_exams import QuestionRatingIn
@@ -32,7 +42,10 @@ from app.services.assessment_context import AssessmentContextService, Assessment
 logger = logging.getLogger("profpilot.rated_exams")
 
 EXAM_COLUMNS = "id, course_id, origin, document_id, exam_project_id, title, created_at"
-QUESTION_COLUMNS = "id, rated_exam_id, position, label, prompt, question_type, marks, topic, percent_correct, difficulty, basis"
+QUESTION_COLUMNS = (
+    "id, rated_exam_id, position, label, prompt, question_type, marks, topic, percent_correct, difficulty, basis, "
+    "predicted_difficulty"
+)
 
 # Characters of a previous exam sent in one request to list its questions. A longer exam is read in parts
 # of this size, each starting a little before the last one ended, so a question cut at a part's end is
@@ -107,6 +120,7 @@ def serialize_question(row: dict[str, Any]) -> dict[str, Any]:
         "percentCorrect": float(row["percent_correct"]) if row.get("percent_correct") is not None else None,
         "difficulty": row.get("difficulty"),
         "basis": row.get("basis"),
+        "predictedDifficulty": row.get("predicted_difficulty"),
     }
 
 
@@ -286,17 +300,19 @@ class RatedExamService:
         """Saves the professor's ratings. Each is a share of students who got the question right (the level
         follows by the shared scale) or a level; leaving both empty clears the question."""
         exam = await self._exam_row(rated_exam_id)
-        questions = await self._questions([exam["id"]])
-        known = {row["id"] for row in questions}
+        questions = {row["id"]: row for row in await self._questions([exam["id"]])}
         changes: list[tuple[str, dict[str, Any]]] = []
         for rating in ratings:
             question_id = parse_id(rating.question_id, what="question")
-            if question_id not in known:
+            if question_id not in questions:
                 raise NotFoundError("A question you rated isn't part of this exam.")
             try:
                 values = rating_values(rating.percent_correct, rating.difficulty)
             except ValueError as error:
                 raise InvalidInputError(str(error)) from error
+            if values["difficulty"] is None and (predicted := questions[question_id].get("predicted_difficulty")):
+                # A cleared rating of a question ProfPilot wrote goes back to the level it expected.
+                values = {**values, "difficulty": predicted, "basis": "predicted"}
             changes.append((question_id, values))
 
         async def write(question_id: str, values: dict[str, Any]) -> None:
@@ -373,6 +389,7 @@ class RatedExamService:
                 columns="id",
             )
             await self.db.delete("rated_questions", filters=[*self._own(), ("rated_exam_id", "eq", exam["id"])])
+        levels = [question["difficulty"] if question.get("difficulty") in LEVELS else None for question in questions]
         await self.db.insert(
             "rated_questions",
             [
@@ -385,10 +402,12 @@ class RatedExamService:
                     "marks": float(question["points"]) if question.get("points") is not None else None,
                     "topic": ((question.get("concepts") or [None])[0] or "")[:120] or None,
                     "percent_correct": None,
-                    "difficulty": question["difficulty"] if question.get("difficulty") in ("easy", "medium", "hard") else None,
-                    "basis": "predicted" if question.get("difficulty") in ("easy", "medium", "hard") else None,
+                    "difficulty": level,
+                    "basis": "predicted" if level else None,
+                    # Kept when the professor enters how students did, to compare with it.
+                    "predicted_difficulty": level,
                 }
-                for index, question in enumerate(questions, start=1)
+                for index, (question, level) in enumerate(zip(questions, levels, strict=True), start=1)
             ],
             columns="id",
         )
@@ -403,13 +422,18 @@ class RatedExamService:
 
     # -- What the AI is shown ------------------------------------------------------------------
 
-    async def _rows_for_course(self, course_id: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    async def _rows_for_course(
+        self, course_id: str, *, excluding: str | None = None
+    ) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        """The course's rated questions and its exams' titles, without the exam written for the assessment
+        `excluding` (if any)."""
         exams = await self.db.select(
             "rated_exams",
-            columns="id, title",
+            columns="id, title, exam_project_id",
             filters=[*self._own(), ("course_id", "eq", course_id)],
             order=[("created_at", "asc")],
         )
+        exams = [exam for exam in exams if excluding is None or exam.get("exam_project_id") != excluding]
         rows = await self._questions([exam["id"] for exam in exams])
         return rows, {exam["id"]: exam["title"] for exam in exams}
 
@@ -424,6 +448,16 @@ class RatedExamService:
         if record.course is None or not record.use_rated_exams:
             return None
         return await self.calibration_for_course(record.course.id)
+
+    async def references_for_assessment(self, record: AssessmentRecord) -> list[Example]:
+        """The rated questions an assessment's questions are compared with, a few per level, each whole as saved:
+        none when it has no course or the professor chose not to use the course's rated exams for it. Its own exam
+        is left out, so no question is compared with itself."""
+        if record.course is None or not record.use_rated_exams:
+            return []
+        rows, titles = await self._rows_for_course(record.course.id, excluding=record.id)
+        calibration = build_calibration(rows, titles, characters=STORED_CHARACTERS)
+        return [example for level in LEVELS for example in calibration.examples[level]] if calibration else []
 
     async def summary_for_course(self, course_id: str) -> dict[str, Any]:
         course_id = parse_id(course_id, what="course")

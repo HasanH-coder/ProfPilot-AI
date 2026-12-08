@@ -110,11 +110,14 @@ def _closest_to_typical(rows: list[dict[str, Any]], level: Level) -> list[dict[s
     return sorted(rows, key=key)
 
 
-def build_calibration(rows: Iterable[Mapping[str, Any]], exam_titles: Mapping[str, str]) -> Calibration | None:
+def build_calibration(
+    rows: Iterable[Mapping[str, Any]], exam_titles: Mapping[str, str], *, characters: int = EXAMPLE_CHARACTERS
+) -> Calibration | None:
     """The calibration from rated question rows (any basis), or None when none has evidence.
 
     Each row needs rated_exam_id, label, prompt, difficulty, basis, percent_correct, question_type and
-    topic. Examples are spread over the exams (round robin), so one long exam doesn't speak for all.
+    topic. Examples are spread over the exams (round robin), so one long exam doesn't speak for all, and
+    each shows at most `characters` of its question.
     """
     evidence = [dict(row) for row in rows if has_evidence(row)]
     if not evidence:
@@ -151,7 +154,7 @@ def build_calibration(rows: Iterable[Mapping[str, Any]], exam_titles: Mapping[st
             Example(
                 exam=exam_titles.get(row["rated_exam_id"], "a previous exam"),
                 label=str(row.get("label") or ""),
-                prompt=clip(row.get("prompt") or "", EXAMPLE_CHARACTERS),
+                prompt=clip(row.get("prompt") or "", characters),
                 level=level,
                 basis=row["basis"],
                 percent=float(row["percent_correct"]) if row.get("percent_correct") is not None else None,
