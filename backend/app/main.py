@@ -10,6 +10,8 @@ from app.api import assessments, assistant, exams, health, preferences, rated_ex
 from app.core.config import settings
 from app.core.errors import install_error_handlers
 from app.db.supabase import close_http_client
+from app.powerpoint.api import router as powerpoint_router
+from app.powerpoint.jobs import presentation_jobs
 from app.services.jobs import job_runner
 
 # Application logs carry ids, sizes and timings only: never prompts, files or keys.
@@ -23,6 +25,7 @@ async def lifespan(_app: FastAPI):
     yield
     # Running jobs are recorded as interrupted (with what they left under way) while the database can still be reached.
     await job_runner.shutdown()
+    await presentation_jobs.shutdown()
     await close_http_client()
 
 
@@ -47,3 +50,4 @@ app.include_router(exams.router)
 app.include_router(assistant.router)
 app.include_router(preferences.router)
 app.include_router(rated_exams.router)
+app.include_router(powerpoint_router)

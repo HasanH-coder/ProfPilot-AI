@@ -76,6 +76,10 @@ class Database(Protocol):
 
     async def download(self, bucket: str, path: str) -> bytes: ...
 
+    async def upload(self, bucket: str, path: str, data: bytes, content_type: str) -> None: ...
+
+    async def remove_object(self, bucket: str, path: str) -> None: ...
+
 
 _http_client: httpx2.AsyncClient | None = None
 
@@ -223,6 +227,14 @@ class SupabaseDatabase:
         response = await self._request("GET", url, storage=True)
         return response.content
 
+    async def upload(self, bucket: str, path: str, data: bytes, content_type: str) -> None:
+        url = f"/storage/v1/object/{quote(bucket)}/{quote(path)}"
+        await self._request("POST", url, content=data, storage=True, content_type=content_type)
+
+    async def remove_object(self, bucket: str, path: str) -> None:
+        url = f"/storage/v1/object/{quote(bucket)}/{quote(path)}"
+        await self._request("DELETE", url, storage=True)
+
     # -- Internals -------------------------------------------------------------
 
     async def _request(
@@ -234,14 +246,17 @@ class SupabaseDatabase:
         content: bytes | None = None,
         prefer: str | None = None,
         storage: bool = False,
+        content_type: str = "application/json",
     ) -> httpx2.Response:
+        headers = self._headers(prefer=prefer)
+        headers["Content-Type"] = content_type
         try:
             response = await self._client.request(
                 method,
                 self._base + path,
                 params=list(params),
                 content=content,
-                headers=self._headers(prefer=prefer),
+                headers=headers,
             )
         except httpx2.TimeoutException as error:
             raise DatabaseError("The database took too long to respond. Please try again.") from error

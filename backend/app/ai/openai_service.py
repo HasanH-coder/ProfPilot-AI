@@ -7,6 +7,8 @@ logged, or included in an error message.
 """
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import re
@@ -130,6 +132,35 @@ class OpenAIService:
         return self._client
 
     # -- Structured output -----------------------------------------------------
+
+    async def presentation_image(self, *, model: str, prompt: str, size: str) -> tuple[bytes, dict[str, int]]:
+        """Generate one image using the same server credentials and provider controls."""
+        purpose = "presentation_image"
+        try:
+            client = self.client.with_options(timeout=150, max_retries=1)
+            result = await _patiently(
+                purpose,
+                lambda: client.images.generate(model=model, prompt=prompt, n=1, size=size, quality="medium"),
+            )
+            data = getattr(result.data[0], "b64_json", None) if result.data else None
+            if not data:
+                raise AIServiceError("The image provider returned no image.")
+            usage = getattr(result, "usage", None)
+            return base64.b64decode(data, validate=True), {
+                "input_tokens": _count(usage, "input_tokens"),
+                "output_tokens": _count(usage, "output_tokens"),
+                "cached_input_tokens": _count(getattr(usage, "input_tokens_details", None), "cached_tokens"),
+            }
+        except openai.OpenAIError as error:
+            if getattr(error, "param", None) == "model" or isinstance(error, openai.NotFoundError):
+                raise AIServiceError(
+                    "The configured image model isn't available to this OpenAI project. "
+                    "Upload an image or ask your administrator to update the image model.",
+                    code="image_model_unavailable",
+                ) from error
+            raise _translate_error(error, purpose) from error
+        except (binascii.Error, ValueError) as error:
+            raise AIServiceError("The image provider returned an unreadable image.") from error
 
     async def parse(
         self,

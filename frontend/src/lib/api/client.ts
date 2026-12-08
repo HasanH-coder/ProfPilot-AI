@@ -61,6 +61,7 @@ async function accessToken(fresh: boolean): Promise<string> {
 type RequestOptions = {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
+  file?: File;
   signal?: AbortSignal;
   /** Start long jobs with a fresh token, so it stays valid while they run. */
   freshSession?: boolean;
@@ -70,7 +71,7 @@ type RequestOptions = {
 
 async function send(
   path: string,
-  { method = "GET", body, signal, freshSession = false, timeoutMs }: RequestOptions,
+  { method = "GET", body, file, signal, freshSession = false, timeoutMs }: RequestOptions,
   accept?: string,
 ) {
   const token = await accessToken(freshSession);
@@ -80,10 +81,10 @@ async function send(
       signal: withTimeout(signal, timeoutMs ?? (method === "GET" ? READ_TIMEOUT_MS : WORK_TIMEOUT_MS)),
       headers: {
         Authorization: `Bearer ${token}`,
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(file ? { "Content-Type": "application/octet-stream" } : body === undefined ? {} : { "Content-Type": "application/json" }),
         ...(accept ? { Accept: accept } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: file ?? (body === undefined ? undefined : JSON.stringify(body)),
     });
   } catch (error) {
     if (timedOut(error)) throw new ApiError("timeout", TOO_SLOW, 0);
@@ -118,6 +119,13 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (!response.ok) throw await errorFrom(response);
   if (response.status === 204) return undefined as T;
   return (await readBody(() => response.json())) as T;
+}
+
+/** Loads a private file using the active professor's authorization. */
+export async function apiBlob(path: string, options: RequestOptions = {}): Promise<Blob> {
+  const response = await send(path, options);
+  if (!response.ok) throw await errorFrom(response);
+  return readBody(() => response.blob());
 }
 
 /**
