@@ -48,6 +48,12 @@ async def save_ratings(rated_exam_id: str, body: SaveRatingsIn, db: Database = D
     return RatedExamOut.model_validate(await RatedExamService(db).save_ratings(rated_exam_id, body.ratings))
 
 
+@router.post("/rated-exams/{rated_exam_id}/suggestions")
+async def suggest_levels(rated_exam_id: str, db: Database = Depends(get_db), ai: OpenAIService = Depends(get_ai)) -> RatedExamOut:
+    """Suggests a level for each question of a previous exam not rated yet, for the professor to accept or change."""
+    return RatedExamOut.model_validate(await RatedExamService(db, ai).suggest_levels(rated_exam_id))
+
+
 @router.delete("/rated-exams/{rated_exam_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_rated_exam(rated_exam_id: str, db: Database = Depends(get_db)) -> Response:
     """Removes an exam ProfPilot wrote from the course's list."""

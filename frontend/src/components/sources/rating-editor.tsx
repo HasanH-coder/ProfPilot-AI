@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, LoaderCircle, TriangleAlert } from "lucide-react";
+import { Check, CheckCheck, LoaderCircle, Sparkles, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { RatedQuestionPreview } from "@/components/sources/rated-question-preview";
@@ -57,6 +57,17 @@ const BASIS_TEXT: Record<"measured" | "rated" | "overridden" | "predicted", stri
   overridden: "Your rating",
   predicted: "ProfPilot's guess, not checked",
 };
+// On a previous exam, a predicted level is a suggestion ProfPilot made for the professor to accept or change.
+const SUGGESTED_TEXT = "ProfPilot's suggestion: choose a level to accept it";
+
+/** The questions whose level is ProfPilot's suggestion and that the professor hasn't rated in this editor yet. */
+function pendingSuggestions(exam: RatedExam, draft: (question: RatedQuestion) => Draft): RatedQuestion[] {
+  if (exam.origin !== "uploaded") return [];
+  return exam.questions.filter((question) => {
+    const current = draft(question);
+    return question.basis === "predicted" && question.difficulty !== null && current.level === null && current.percent.trim() === "";
+  });
+}
 
 type RatingEditorProps = {
   exam: RatedExam;
@@ -71,6 +82,7 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
   const saved = useMemo(() => new Map(exam.questions.map((question) => [question.id, draftOf(question)])), [exam]);
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => Object.fromEntries(saved));
   const [saving, setSaving] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const draft = (question: RatedQuestion): Draft =>
@@ -80,10 +92,37 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
     (question) =>
       Number.isNaN(parsePercent(draft(question).percent)) || Object.values(parsedCounts(draft(question))).some(Number.isNaN),
   );
+  const uploaded = exam.origin === "uploaded";
+  const unrated = exam.questions.filter((question) => question.difficulty === null).length;
+  const pending = pendingSuggestions(exam, draft);
 
   function setDraft(question: RatedQuestion, next: Draft) {
     setMessage(null);
     setDrafts((current) => ({ ...current, [question.id]: next }));
+  }
+
+  async function suggest() {
+    setSuggesting(true);
+    setMessage(null);
+    try {
+      const reply = await apiRequest<RatedExam>(`/api/rated-exams/${exam.id}/suggestions`, { method: "POST" });
+      onSaved(reply);
+      setMessage({ kind: "ok", text: "ProfPilot suggested a level for each question. Check them, then accept or change them." });
+    } catch (error) {
+      setMessage({ kind: "error", text: errorMessage(error, "ProfPilot couldn't suggest levels. Please try again.") });
+    } finally {
+      setSuggesting(false);
+    }
+  }
+
+  /** Makes every pending suggestion the professor's own choice, for them to review and save. */
+  function acceptAll() {
+    setMessage(null);
+    setDrafts((current) => ({
+      ...current,
+      // Keeps any choice counts typed: accepting only sets the level.
+      ...Object.fromEntries(pending.map((question) => [question.id, { ...draft(question), level: question.difficulty }])),
+    }));
   }
 
   async function save() {
@@ -125,6 +164,22 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
           wrong choice picked by under {RARELY_PICKED_PERCENT}% of them is flagged: a distractor almost nobody picks
           does no work.
         </p>
+        {uploaded && (unrated > 0 || pending.length > 0) && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {unrated > 0 && (
+              <Button type="button" size="sm" variant="outline" onClick={() => void suggest()} disabled={suggesting || saving}>
+                {suggesting ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
+                {suggesting ? "Suggesting levels…" : `Suggest levels for ${unrated} ${unrated === 1 ? "question" : "questions"}`}
+              </Button>
+            )}
+            {pending.length > 0 && (
+              <Button type="button" size="sm" variant="outline" onClick={acceptAll} disabled={suggesting || saving}>
+                <CheckCheck /> Accept all {pending.length} {pending.length === 1 ? "suggestion" : "suggestions"}
+              </Button>
+            )}
+            <span>Suggestions are ProfPilot&apos;s guesses: they count as your ratings only once you accept and save them.</span>
+          </div>
+        )}
       </div>
 
       <ol className="divide-y rounded-xl border">
@@ -198,6 +253,8 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
                     <span className="text-destructive">Enter a number from 0 to 100.</span>
                   ) : basis === "overridden" && computed ? (
                     `${LEVEL_LABELS[computed]} by the share; you chose ${LEVEL_LABELS[shown!]}`
+                  ) : basis === "predicted" && uploaded ? (
+                    SUGGESTED_TEXT
                   ) : basis ? (
                     BASIS_TEXT[basis]
                   ) : (
