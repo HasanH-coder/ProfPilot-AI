@@ -19,7 +19,7 @@ import logging
 from typing import Any
 
 from app.ai.openai_service import OpenAIService, Usage, gather_limited
-from app.ai.prompts import DataFramer, rated_exam_instructions
+from app.ai.prompts import DataFramer, level_suggestion_instructions, rated_exam_instructions
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, InvalidInputError, NotFoundError
 from app.db.supabase import Database
@@ -30,10 +30,11 @@ from app.domain.calibration import (
     build_calibration,
     has_evidence,
     rating_values,
+    render_calibration,
     summarize,
 )
-from app.domain.difficulty_scale import LEVELS
-from app.schemas.ai import ExtractedExam, ExtractedQuestion
+from app.domain.difficulty_scale import LEVELS, describe_scale
+from app.schemas.ai import ExtractedExam, ExtractedQuestion, LevelSuggestions
 from app.schemas.common import parse_id
 from app.schemas.rated_exams import QuestionRatingIn
 from app.services.assessment_context import AssessmentContextService, AssessmentRecord
@@ -323,6 +324,83 @@ class RatedExamService:
             )
 
         await gather_limited(_WRITE_AT_ONCE, [write(question_id, values) for question_id, values in changes])
+        return await self.get(exam["id"])
+
+    async def suggest_levels(self, rated_exam_id: str) -> dict[str, Any]:
+        """Suggests a level for every question of a previous exam the professor hasn't rated yet. Each is saved as
+        ProfPilot's suggestion (basis "predicted"): shown to the professor to accept or change, and never used as
+        evidence of how students did until they do. Questions already rated are left exactly as they are."""
+        if self.ai is None:
+            raise AppError("The AI service isn't available here.", code="not_configured")
+        exam = await self._exam_row(rated_exam_id)
+        if exam["origin"] != "uploaded":
+            raise ConflictError(
+                "ProfPilot already gave the levels it expected for an exam it wrote. Enter how students did instead.",
+                code="generated_exam",
+            )
+        questions = await self._questions([exam["id"]])
+        todo = [row for row in questions if row.get("difficulty") is None]
+        if not todo:
+            return serialize_exam(exam, questions)
+
+        framer = DataFramer()
+        # The professor's ratings of the course's other exams show what the levels mean for their students.
+        rows, titles = await self._rows_for_course(exam["course_id"])
+        calibration = build_calibration([row for row in rows if row["rated_exam_id"] != exam["id"]], titles)
+        listing = "\n\n".join(
+            f"Q{number} [{row.get('question_type') or 'question'}"
+            + (f", {float(row['marks']):g} marks" if row.get("marks") is not None else "")
+            + (f", {row['topic']}" if row.get("topic") else "")
+            + f"]\n{row['prompt']}"
+            for number, row in enumerate(todo, start=1)
+        )
+        expected = set(range(1, len(todo) + 1))
+
+        def problems(result: LevelSuggestions) -> list[str]:
+            numbers = [suggestion.number for suggestion in result.suggestions]
+            if sorted(numbers) != sorted(expected):
+                return [f"Give exactly one suggestion for each of questions 1 to {len(todo)}, by their numbers."]
+            return []
+
+        result = await self.ai.parse(
+            purpose="suggest_levels",
+            instructions=level_suggestion_instructions(framer, describe_scale()),
+            input="\n\n".join(
+                part
+                for part in [
+                    render_calibration(calibration, framer),
+                    "THE QUESTIONS TO SUGGEST A LEVEL FOR (application data)\n"
+                    + framer.block("previous_exam", exam["title"], listing),
+                ]
+                if part
+            ),
+            schema=LevelSuggestions,
+            effort="medium",
+            verbosity="low",
+            max_output_tokens=8_000,
+            validate=problems,
+            usage=self.usage,
+            model=settings.light_model,
+        )
+        levels = {suggestion.number: suggestion.difficulty for suggestion in result.suggestions}
+
+        async def write(row: dict[str, Any], level: str) -> None:
+            # Only a question still unrated: one the professor rated meanwhile keeps their rating.
+            await self.db.update(
+                "rated_questions",
+                {"difficulty": level, "basis": "predicted", "predicted_difficulty": level},
+                filters=[
+                    *self._own(),
+                    ("id", "eq", row["id"]),
+                    ("rated_exam_id", "eq", exam["id"]),
+                    ("difficulty", "is", None),
+                ],
+                columns="id",
+            )
+
+        await gather_limited(
+            _WRITE_AT_ONCE, [write(row, levels[number]) for number, row in enumerate(todo, start=1) if number in levels]
+        )
         return await self.get(exam["id"])
 
     async def delete(self, rated_exam_id: str) -> None:

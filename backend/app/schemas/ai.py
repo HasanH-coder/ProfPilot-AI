@@ -319,6 +319,18 @@ class ExtractedQuestion(BaseModel):
     topic: str
 
 
+class LevelSuggestion(BaseModel):
+    """The level ProfPilot suggests for one question of a previous exam (the professor accepts or changes it)."""
+
+    # The question's number in the list it was given (1, 2, 3…).
+    number: int
+    difficulty: Difficulty
+
+
+class LevelSuggestions(BaseModel):
+    suggestions: list[LevelSuggestion]
+
+
 class ExtractedExam(BaseModel):
     """The questions of one previous exam, in order."""
 

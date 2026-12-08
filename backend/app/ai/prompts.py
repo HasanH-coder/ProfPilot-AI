@@ -509,6 +509,23 @@ def rated_exam_instructions(framer: DataFramer) -> str:
     )
 
 
+def level_suggestion_instructions(framer: DataFramer, scale: str) -> str:
+    return preamble(
+        framer,
+        "TASK. Suggest how hard each question of one previous exam was for the professor's students: easy, medium "
+        "or hard. The professor reviews every suggestion and accepts or changes it; nothing is saved as their "
+        "rating until they do.",
+        "THE SCALE. The levels are defined by results, not by feel: " + scale + " Judge each question by the share "
+        "of a typical class you expect to answer it correctly, from what it asks of students: the steps, the ideas "
+        "to connect, how new the situation is, and how close its wrong choices are. Not by its length or its topic.",
+        "THE PROFESSOR'S OWN RATINGS. When a DIFFICULTY CALIBRATION is given, it holds questions this professor "
+        "rated for these students: it outweighs the generic scale. Choose for each question the level whose "
+        "examples it most resembles in what it asks of students.",
+        "OUTPUT. One suggestion per question, with the question's number as given, for every question listed.",
+        PREVIOUS_EXAMS,
+    )
+
+
 # -----------------------------------------------------------------------------
 # Prompt Interpreter
 # -----------------------------------------------------------------------------
