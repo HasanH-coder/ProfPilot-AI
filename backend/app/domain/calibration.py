@@ -26,8 +26,8 @@ from app.domain.difficulty_scale import (
 # Examples shown per level, and how much of each question is shown.
 EXAMPLES_PER_LEVEL = 4
 EXAMPLE_CHARACTERS = 420
-# A question's text is cut to this when it is saved.
-STORED_CHARACTERS = 1500
+# Maximum question text sent for difficulty comparisons.
+COMPARISON_CHARACTERS = 1500
 
 
 class Framer(Protocol):
