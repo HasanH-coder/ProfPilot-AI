@@ -20,6 +20,8 @@ function question(position: number, predicted: Level | null, difficulty: Level |
     difficulty,
     basis,
     predictedDifficulty: predicted,
+    choices: null,
+    choiceCounts: null,
   };
 }
 

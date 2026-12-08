@@ -33,6 +33,7 @@ from app.domain.calibration import (
     render_calibration,
     summarize,
 )
+from app.domain.choice_counts import clean_counts, generated_choices, listed_choices, question_choices
 from app.domain.difficulty_scale import LEVELS, describe_scale
 from app.schemas.ai import ExtractedExam, ExtractedQuestion, LevelSuggestions
 from app.schemas.common import parse_id
@@ -44,7 +45,7 @@ logger = logging.getLogger("profpilot.rated_exams")
 EXAM_COLUMNS = "id, course_id, origin, document_id, exam_project_id, title, created_at"
 QUESTION_COLUMNS = (
     "id, rated_exam_id, position, label, prompt, question_type, marks, topic, percent_correct, difficulty, basis, "
-    "predicted_difficulty"
+    "predicted_difficulty, choices, choice_counts"
 )
 
 # Characters of a previous exam sent in one request to list its questions. A longer exam is read in parts
@@ -121,6 +122,8 @@ def serialize_question(row: dict[str, Any]) -> dict[str, Any]:
         "difficulty": row.get("difficulty"),
         "basis": row.get("basis"),
         "predictedDifficulty": row.get("predicted_difficulty"),
+        "choices": question_choices(row),
+        "choiceCounts": row.get("choice_counts"),
     }
 
 
@@ -287,6 +290,7 @@ class RatedExamService:
                     "question_type": question.type,
                     "marks": question.marks if question.marks is not None and 0 <= question.marks < 10_000 else None,
                     "topic": (question.topic or "").strip()[:120] or None,
+                    "choices": listed_choices(question.choices) if question.type == "mcq" else None,
                 }
                 for index, question in enumerate(questions, start=1)
             ],
@@ -298,7 +302,8 @@ class RatedExamService:
 
     async def save_ratings(self, rated_exam_id: str, ratings: list[QuestionRatingIn]) -> dict[str, Any]:
         """Saves the professor's ratings. Each is a share of students who got the question right (the level
-        follows by the shared scale) or a level; leaving both empty clears the question."""
+        follows by the shared scale) or a level; leaving both empty clears the question. For multiple choice, a
+        rating may also carry how many students picked each choice (left out, what was saved stays)."""
         exam = await self._exam_row(rated_exam_id)
         questions = {row["id"]: row for row in await self._questions([exam["id"]])}
         changes: list[tuple[str, dict[str, Any]]] = []
@@ -313,6 +318,11 @@ class RatedExamService:
             if values["difficulty"] is None and (predicted := questions[question_id].get("predicted_difficulty")):
                 # A cleared rating of a question ProfPilot wrote goes back to the level it expected.
                 values = {**values, "difficulty": predicted, "basis": "predicted"}
+            if "choice_counts" in rating.model_fields_set:
+                try:
+                    values = {**values, "choice_counts": clean_counts(questions[question_id], rating.choice_counts)}
+                except ValueError as error:
+                    raise InvalidInputError(str(error)) from error
             changes.append((question_id, values))
 
         async def write(question_id: str, values: dict[str, Any]) -> None:
@@ -457,7 +467,8 @@ class RatedExamService:
         else:
             exam = existing
             current = await self._questions([exam["id"]])
-            if any(has_evidence(row) for row in current):
+            # Counts of the choices students picked are the professor's work too.
+            if any(has_evidence(row) or row.get("choice_counts") for row in current):
                 return serialize_exam(exam, current)
             await self.db.update(
                 "rated_exams",
@@ -483,6 +494,8 @@ class RatedExamService:
                     "basis": "predicted" if level else None,
                     # Kept when the professor enters how students did, to compare with it.
                     "predicted_difficulty": level,
+                    # Its choices with the key and the error behind each wrong one, to set against the counts.
+                    "choices": generated_choices(question),
                 }
                 for index, (question, level) in enumerate(zip(questions, levels, strict=True), start=1)
             ],

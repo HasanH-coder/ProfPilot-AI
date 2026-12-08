@@ -20,6 +20,20 @@ export type RatedQuestion = {
   basis: Basis | null;
   /** For a question ProfPilot wrote: the level it expected, kept once the professor enters how students did. */
   predictedDifficulty: Level | null;
+  /** For multiple choice: its choices (for a previous exam, only their letters), else null. */
+  choices: RatedChoice[] | null;
+  /** What the professor entered for each choice, by choice id: numbers of students or shares of them. */
+  choiceCounts: Record<string, number> | null;
+};
+
+export type RatedChoice = {
+  id: string;
+  /** Known for a question ProfPilot wrote; a previous exam's choices are read in its prompt. */
+  text: string | null;
+  /** Whether it is the key; null when unknown. */
+  correct: boolean | null;
+  /** For a wrong choice of a question ProfPilot wrote: the student error its writer named behind it. */
+  error: string | null;
 };
 
 export type RatedExam = {
@@ -35,8 +49,16 @@ export type RatedExam = {
   unratedCount: number;
 };
 
-/** One question's rating: a share of students, or a level; both null clears it. */
-export type QuestionRating = { questionId: string; percentCorrect: number | null; difficulty: Level | null };
+/**
+ * One question's rating: a share of students, or a level; both null clears it. choiceCounts, for multiple
+ * choice: how many students picked each choice (left out, what was saved stays; null clears it).
+ */
+export type QuestionRating = {
+  questionId: string;
+  percentCorrect: number | null;
+  difficulty: Level | null;
+  choiceCounts?: Record<string, number> | null;
+};
 
 /** What a course's rated exams add up to, for the generation page. */
 export type RatedSummary = {

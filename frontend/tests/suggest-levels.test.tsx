@@ -19,6 +19,8 @@ function question(id: string, label: string, extra: Partial<RatedQuestion> = {})
     difficulty: null,
     basis: null,
     predictedDifficulty: null,
+    choices: null,
+    choiceCounts: null,
     ...extra,
   };
 }
@@ -104,6 +106,28 @@ test("a professor's own choice on one question is kept when they accept the rest
     "aria-pressed",
     "true",
   );
+});
+
+test("accepting all keeps the choice counts the professor typed", async () => {
+  const choice = (id: string) => ({ id, text: null, correct: null, error: null });
+  const mcq = question("q2", "2", {
+    questionType: "mcq",
+    difficulty: "hard",
+    basis: "predicted",
+    predictedDifficulty: "hard",
+    choices: [choice("A"), choice("B")],
+  });
+  vi.mocked(apiRequest).mockResolvedValueOnce(suggested);
+  await render(<RatingEditor exam={{ ...suggested, questions: [mcq] }} onSaved={vi.fn()} />);
+
+  await page.getByRole("spinbutton", { name: "Students who picked choice A of question 2" }).fill("30");
+  await page.getByRole("button", { name: "Accept all 1 suggestion" }).click();
+  await page.getByRole("button", { name: "Save 1 rating" }).click();
+
+  expect(apiRequest).toHaveBeenCalledWith("/api/rated-exams/exam-1/ratings", {
+    method: "PUT",
+    body: { ratings: [{ questionId: "q2", percentCorrect: null, difficulty: "hard", choiceCounts: { A: 30 } }] },
+  });
 });
 
 test("an exam ProfPilot wrote offers no suggestions", async () => {

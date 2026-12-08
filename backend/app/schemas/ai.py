@@ -317,6 +317,9 @@ class ExtractedQuestion(BaseModel):
     type: QuestionType
     marks: float | None
     topic: str
+    # For multiple choice: the label of each answer choice as printed, in order ("A", "B", ...); empty otherwise.
+    # Only the labels: their text is in the prompt. The professor enters how many students picked each.
+    choices: list[str]
 
 
 class LevelSuggestion(BaseModel):

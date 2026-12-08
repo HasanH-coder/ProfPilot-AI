@@ -150,7 +150,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "intended_answer": None,
         "choice_errors": None,
     },
-    "rated_questions": {"predicted_difficulty": None},
+    "rated_questions": {"predicted_difficulty": None, "choices": None, "choice_counts": None},
     "question_revisions": {"instruction": None},
     "ai_runs": {
         "exam_id": None,
@@ -628,6 +628,10 @@ class FakeAI:
         self.calls: list[dict[str, Any]] = []
         self.embedded_texts: list[str] = []
         self.embedding_calls = 0
+        # Set to an error to make every embedding request fail with it (e.g. AIBusyError: rate limited).
+        self.embed_error: Exception | None = None
+        # The `pauses` each embedding request was allowed (how long a busy service would be waited out).
+        self.embed_pauses: list[Any] = []
         self.secrets: list[dict[str, Any]] = []
         # Streamed answers (on_text) arrive in pieces this long; after each piece, `stream_pause` (if set)
         # is awaited with the purpose and the text so far, so a test can act while an answer is half written.
@@ -728,9 +732,12 @@ class FakeAI:
                 self.calls[call_index]["files"] = files
                 self.calls[call_index]["model"] = model
 
-    async def embed(self, texts, *, usage=None):
-        self.embedded_texts.extend(texts)
+    async def embed(self, texts, *, usage=None, pauses=None):
         self.embedding_calls += 1
+        self.embed_pauses.append(pauses)
+        if self.embed_error is not None:
+            raise self.embed_error
+        self.embedded_texts.extend(texts)
         if usage is not None:
             usage.add(sum(len(t) // 4 for t in texts), 0)
             usage.embedding_calls += 1

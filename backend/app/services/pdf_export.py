@@ -507,22 +507,26 @@ class PdfExportService:
         current_section = None
         for number, question in enumerate(questions, start=1):
             section_id = question.get("section_id")
+            # A section's heading and case, printed with its first question: never left alone at a page's foot.
+            opening: list[Flowable] = []
             if section_id and section_id != current_section and section_id in sections:
                 current_section = section_id
                 section = sections[section_id]
                 section_points = sum(float(q["points"]) for q in questions if q.get("section_id") == section_id)
-                story.append(Paragraph(markup(f"{section['title']} ({_marks(section_points)})"), SECTION))
-                story.append(_rule())
+                opening.append(Paragraph(markup(f"{section['title']} ({_marks(section_points)})"), SECTION))
+                opening.append(_rule())
                 if section.get("instructions"):
-                    story.extend(rich_text(section["instructions"], SECTION_TEXT))
-                story.append(Spacer(1, 4))
+                    opening.extend(rich_text(section["instructions"], SECTION_TEXT))
+                opening.append(Spacer(1, 4))
             block = self._question(question, number, answer_key=answer_key, figures=figures)
+            if number > 1:
+                # Between questions; none after the last, which could start an empty page of its own.
+                story.append(Spacer(1, 24))
             # Leave room for a useful part of the stem, not just its opening line.
             story.append(CondPageBreak(100))
-            # Measure the complete question, rather than counting its blocks.
-            # Only questions taller than a full page may split.
-            story.append(_PageSizedQuestion(block))
-            story.append(Spacer(1, 24))
+            # Measure the complete question (with the heading and case it opens), rather than counting its
+            # blocks. Only what is taller than a full page may split.
+            story.append(_PageSizedQuestion(opening + block))
 
         buffer = io.BytesIO()
         document = SimpleDocTemplate(

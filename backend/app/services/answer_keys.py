@@ -159,6 +159,11 @@ def incomplete_message(counts: dict[str, int]) -> str:
     )
 
 
+def _search_query(row: dict[str, Any]) -> str:
+    """What a question's key writer searches the course material for."""
+    return row["prompt"][:400]
+
+
 def _effort(rows: list[dict[str, Any]]) -> Any:
     return max((question_effort(row["type"], row["difficulty"]) for row in rows), key=_EFFORTS.index)
 
@@ -205,11 +210,14 @@ class AnswerKeyService:
         ctx = await load_generation_context(self.db, full.exam["exam_project_id"], require_approved=False, exam=full.exam)
         batches = [rows[index : index + _BATCH_SIZE] for index in range(0, len(rows), _BATCH_SIZE)]
         failed = 0
+        # Every batch's searches of the course material, prepared in one request rather than one per batch at once.
+        retrieval = DocumentRetrievalService(self.db, self.ai, self.usage)
+        await retrieval.prepare([_search_query(row) for row in rows])
 
         async def write(batch: list[dict[str, Any]]) -> int:
             nonlocal failed
             try:
-                saved = await self._write(ctx, full, batch)
+                saved = await self._write(ctx, full, batch, retrieval)
             except AIServiceError:
                 # The other keys are still written; these stay missing, for the next try.
                 logger.info("A batch of %d answer keys couldn't be written", len(batch))
@@ -227,7 +235,11 @@ class AnswerKeyService:
         return counts
 
     async def _write(
-        self, ctx: GenerationContext, full: FullExam, rows: list[dict[str, Any]]
+        self,
+        ctx: GenerationContext,
+        full: FullExam,
+        rows: list[dict[str, Any]],
+        retrieval: DocumentRetrievalService | None = None,
     ) -> list[tuple[dict[str, Any], str | None]]:
         """Writes the keys of these questions in one request and saves each one whose question is unchanged."""
         framer = ctx.framer
@@ -237,9 +249,9 @@ class AnswerKeyService:
             self.db, slides, [ref for _, refs in cited for ref in refs], limit=WRITER_IMAGES, files=ctx.files
         )
         excerpts = assign_refs(
-            await DocumentRetrievalService(self.db, self.ai, self.usage).search(
+            await (retrieval or DocumentRetrievalService(self.db, self.ai, self.usage)).search(
                 ctx.record.id,
-                [row["prompt"][:400] for row in rows],
+                [_search_query(row) for row in rows],
                 document_names=ctx.document_names,
                 per_query=3,
                 max_excerpts=8,

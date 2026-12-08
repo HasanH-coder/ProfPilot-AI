@@ -38,6 +38,8 @@ class StyleNumbers:
     # Questions under each shared case.
     cases: list[int]
     topics: list[tuple[str, int]]
+    # The marks every previous question carries, when they all carry the same (e.g. 4); else None.
+    marks: float | None = None
 
     def share(self, task: str) -> float:
         return self.tasks.get(task, 0) / self.questions
@@ -67,6 +69,7 @@ def style_numbers(style: StyleProfile | None) -> StyleNumbers | None:
         by_difficulty.setdefault(question.difficulty, []).append(max(0, question.words))
     cases = Counter((question.exam, question.case.strip().lower()) for question in questions if (question.case or "").strip())
     topics = Counter(" ".join(question.topic.split()) for question in questions if question.topic.strip())
+    marks = {question.marks for question in questions}
     return StyleNumbers(
         exams=max(1, len({question.exam for question in questions}), style.exams_analyzed if style else 1),
         questions=len(questions),
@@ -78,6 +81,7 @@ def style_numbers(style: StyleProfile | None) -> StyleNumbers | None:
         hard_words=round(median(by_difficulty["hard"])) if len(by_difficulty.get("hard", [])) >= 2 else None,
         cases=sorted(cases.values(), reverse=True),
         topics=topics.most_common(8),
+        marks=next(iter(marks)) if len(marks) == 1 and None not in marks and next(iter(marks)) > 0 else None,
     )
 
 
@@ -102,6 +106,7 @@ def render_style_numbers(numbers: StyleNumbers | None, planned: int | None = Non
             f"{count} {_TYPE_NAMES.get(kind, kind)}" for kind, count in sorted(numbers.types.items(), key=lambda i: -i[1])
         )
         + ".",
+        *([f"- Marks: every question carries {numbers.marks:g} marks."] if numbers.marks is not None else []),
         "- Difficulty: "
         + ", ".join(f"{numbers.difficulties.get(level, 0)} {level}" for level in ("easy", "medium", "hard"))
         + ".",
@@ -142,6 +147,23 @@ def render_style_numbers(numbers: StyleNumbers | None, planned: int | None = Non
         "application questions. The professor's own instructions come first."
     )
     return "THE PREVIOUS EXAMS IN NUMBERS (counted from their questions)\n" + "\n".join(lines)
+
+
+def type_problems(questions: list[PlannedQuestion], numbers: StyleNumbers | None, *, professor_format: bool) -> list[str]:
+    """Softer plan problems: question types the previous exams never use (an all-multiple-choice midterm
+    planned with written questions). Not when the professor set the split between question types."""
+    if numbers is None or not questions or professor_format:
+        return []
+    new = [q for q in questions if q.type not in numbers.types]
+    if not new:
+        return []
+    used = " and ".join(_TYPE_NAMES.get(kind, kind) for kind in sorted(numbers.types, key=lambda kind: -numbers.types[kind]))
+    planned = sorted({_TYPE_NAMES.get(q.type, q.type) for q in new})
+    return [
+        f"Question(s) {', '.join(str(q.number) for q in new)} are {' and '.join(planned)}, but every question of the "
+        f"professor's previous exams is {used} ({numbers.questions} questions). Make them {used} questions on the "
+        "same topics and cases, unless the professor asked for other types."
+    ]
 
 
 def mix_problems(questions: list[PlannedQuestion], numbers: StyleNumbers | None) -> list[str]:
