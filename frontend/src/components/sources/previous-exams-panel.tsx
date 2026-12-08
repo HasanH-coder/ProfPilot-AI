@@ -244,7 +244,7 @@ export function PreviousExamsPanel({ courseId, courseCode, professorId, initialF
                     </Button>
                   </div>
                   {exam && open && (
-                    <div className="mt-3"><RatingEditor key={`${exam.id}:${exam.ratedCount}`} exam={exam} onSaved={replaceExam} /></div>
+                    <div className="mt-3"><RatingEditor key={exam.id} exam={exam} onSaved={replaceExam} /></div>
                   )}
                 </li>
               );
@@ -271,7 +271,7 @@ export function PreviousExamsPanel({ courseId, courseCode, professorId, initialF
                       <Trash2 />
                     </Button>
                   </div>
-                  {open && <div className="mt-3"><RatingEditor key={`${exam.id}:${exam.ratedCount}`} exam={exam} onSaved={replaceExam} /></div>}
+                  {open && <div className="mt-3"><RatingEditor key={exam.id} exam={exam} onSaved={replaceExam} /></div>}
                 </li>
               );
             })}
