@@ -28,6 +28,8 @@ const exam: RatedExam = {
     difficulty: null,
     basis: null,
     predictedDifficulty: null,
+    choices: null,
+    choiceCounts: null,
   }],
 };
 
