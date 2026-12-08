@@ -234,6 +234,40 @@ The evidence says to keep, not rework, these parts of ProfPilot:
 - effort set per step;
 - the professor's final review, which every study in this literature still recommends.
 
+## Built in December 2026: items 2, 6, 8 and 9
+
+**Item 2, one marker per assessment.** The marker code is now an HMAC of the assessment's id under a secret held only by the server process. Every request about one assessment (interpretation, planning, writing, variants, keys, revisions, review) carries the same code, so their shared prefix can be cached. Each kind of request also sends a `prompt_cache_key` derived from the code. The marker stays unguessable to anyone writing a file. Each server process has its own secret, so a restart starts a new cache.
+
+The interpreter's prompt now puts the course material first and the professor's request after it, so a changed request still reuses the material's cache.
+
+**Item 9, smaller and fewer slide images.** The legibility test was run on five real lecture decks: a 289-word table, a dynamic-programming grid and Beamer formulas all stay readable at 1280 px.
+
+Each slide is now rendered to fit 1280 px on its longer side, about 1,100 tokens. Before, it was thumbnailed from a 2× render to at most 2048 px, about 2,800 tokens. Beamer slides now render sharper than before (they used to come out at 726 px).
+
+A slide is sent as an image only when its words can't carry it. That means one of these:
+
+- it has pictures;
+- it has almost no words;
+- its words contain mathematical characters, whose superscripts and fractions extraction loses;
+- it draws noticeably more shapes and images than the deck's plain pages, as a table or diagram does.
+
+On the five decks, this sent images for 7 of 75 slides (an R lecture), 8 of 20 (chemistry) and 13 of 31 (algorithms). It sent 56 of 62 for a JavaScript deck full of screenshots, and 9 of 10 for a formula deck. A skipped slide's words were checked against its render and capture it fully.
+
+**Item 6, the writer's intended answer.** Writers of questions without keys record the choice they meant as correct. It is stored as that choice's text in `exam_questions.intended_answer`, so it survives the reordering of choices and stops matching when the professor rewrites the choice. A professor's rewording clears it.
+
+When the key is written later, a key that the writer or the cheap first solve disagrees with is solved again, blind, by the reasoning model. It is noted for the professor when that solve disagrees as well. The intended answer is never sent to the page.
+
+**Item 8, duplicates and copies by meaning.** A threshold was calibrated on 52 real questions from five exams, embedded with `text-embedding-3-small`:
+
+| Pair | Cosine |
+|---|---|
+| Different questions within one exam (280 pairs) | up to 0.825 |
+| Rewordings of one question | 0.73–0.85 |
+| Real copies across exams (the same task reused) | 0.77–0.88 |
+| A/B variants of one question | median 0.97 |
+
+The bands overlap, so the published 0.80–0.88 range would miss most rewordings and still flag different questions. No threshold can decide alone. The quality check therefore embeds the exam's questions and the course's previous exam questions, from uploaded exams and from ProfPilot's other assessments, and passes every pair at 0.72 or above to the reviewer. The reviewer reports a pair as duplication only when it is the same question. This costs fractions of a cent per review. A failed embedding never stops the review.
+
 ## Conclusion
 
 The research reframes what limits ProfPilot. Model capability no longer does: current models already produce items whose discrimination matches standardised tests. The limits are verification and measurement. The failures that remain are semantic: a second defensible answer, a wrong key, a difficulty label with no link to real student results. Those are exactly the failures LLM self-review catches worst. ProfPilot's quality ceiling is therefore set by how *independent* its checks are, not by how strong its writer is. A blind per-question solve, a small vote on disputed items, and plain rule checks will likely do more than moving to a larger model. That is an inference, and the golden set should confirm it.
