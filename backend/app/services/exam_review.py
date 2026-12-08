@@ -5,7 +5,9 @@ Two layers:
 - deterministic checks in code (structure, answer keys, splits by marks per
   version, time, duplicates, version equivalence);
 - an independent review by the reasoning model, which solves every question
-  itself and checks it against the spec and the course material.
+  itself and checks it against the spec and the course material, and judges
+  the pairs of questions found close in meaning (in the exam, or with a question
+  of the course's previous exams).
 
 The reviewer may repair only small, safe problems (a wrong MCQ key, a rubric
 that doesn't add up, a wrong solution, a minimally reworded stem). Each repair
@@ -19,11 +21,13 @@ import json
 import logging
 import re
 from datetime import UTC, datetime
+from operator import mul
 from typing import Any
 
 from app.ai.openai_service import OpenAIService, Usage
 from app.ai.prompts import reviewer_instructions
 from app.core.config import settings
+from app.core.errors import AppError
 from app.db.supabase import Database
 from app.domain import distribution
 from app.schemas.ai import QuestionFix, ReviewIssue, ReviewOutput
@@ -54,6 +58,10 @@ _MATHS = re.compile(r"\\\(|\\\[|\\frac|\\sum|[A-Za-z0-9)]\s*=\s*[-A-Za-z0-9(\\]"
 
 # The review category of each distribution warning (see distribution.compare).
 _DIMENSION_CATEGORIES = {"format": "format", "difficulty": "difficulty", "bloom": "cognitive_level", "duration": "duration"}
+# Two questions at least this close in meaning (the cosine of their embeddings) may be the same question, for the
+# reviewer to judge. On real exams, rewordings of one question scored 0.73-0.85 and different questions of one exam
+# up to 0.83: no threshold decides alone, so this one only finds the pairs worth a look.
+_SAME_MEANING = 0.72
 
 
 class ExamReviewService:
@@ -250,18 +258,18 @@ class ExamReviewService:
 
     async def _ai_review(self, ctx: GenerationContext, full: FullExam, found: list[str] | None = None) -> ReviewOutput:
         framer = ctx.framer
-        concepts: list[str] = []
-        for row in full.version_questions(full.primary_version["id"]):
-            concepts.extend((row.get("concepts") or [])[:2])
+        primary = full.version_questions(full.primary_version["id"])
+        concepts = [concept for row in primary for concept in (row.get("concepts") or [])[:2]]
         queries = list(dict.fromkeys(concepts))[:12] or [ctx.enhanced_prompt[:500]]
         # Each question's slides, as its writer saw them, to check its answer key against them.
         slides = ctx.slides
-        cited = question_slides(full.version_questions(full.primary_version["id"]), slides)
-        found_excerpts, images = await asyncio.gather(
+        cited = question_slides(primary, slides)
+        found_excerpts, images, same = await asyncio.gather(
             DocumentRetrievalService(self.db, self.ai, self.usage).search(
                 ctx.record.id, queries, document_names=ctx.document_names, per_query=3, max_excerpts=14, max_chars=24_000
             ),
             slide_images(self.db, slides, [ref for _, refs in cited for ref in refs], limit=REVIEW_IMAGES, files=ctx.files),
+            self._same_meaning(ctx, primary, full.primary_version["label"]),
         )
         excerpts = assign_refs(found_excerpts)
         # Each section's heading and text (a case's scenario) is printed once, before its questions.
@@ -293,11 +301,7 @@ class ExamReviewService:
                     render_excerpts(excerpts, framer, title="RELEVANT COURSE MATERIAL"),
                     (
                         "QUESTIONS WITHOUT AN ANSWER KEY (written on the professor's request, later): "
-                        + ", ".join(
-                            f"Q{number}"
-                            for number, row in enumerate(full.version_questions(full.primary_version["id"]), start=1)
-                            if not has_answer_key(row)
-                        )
+                        + ", ".join(f"Q{number}" for number, row in enumerate(primary, start=1) if not has_answer_key(row))
                         + ". Check their wording and choices only; propose no key fix for them."
                         if any(not has_answer_key(row) for row in full.questions)
                         else ""
@@ -309,6 +313,7 @@ class ExamReviewService:
                         if found
                         else ""
                     ),
+                    same,
                     "Review the exam now.",
                 ]
                 if part
@@ -317,16 +322,72 @@ class ExamReviewService:
             # Solving hard and multi-step questions needs high effort; an exam without any is checked at medium.
             effort=(
                 "high"
-                if any(
-                    question_effort(row.get("type") or "", row.get("difficulty") or "") == "high"
-                    for row in full.version_questions(full.primary_version["id"])
-                )
+                if any(question_effort(row.get("type") or "", row.get("difficulty") or "") == "high" for row in primary)
                 else "medium"
             ),
             max_output_tokens=40_000,
             usage=self.usage,
             cache_key=framer.cache_key("review"),
         )
+
+    async def _same_meaning(self, ctx: GenerationContext, questions: list[dict[str, Any]], label: str) -> str:
+        """The pairs of these questions close in meaning, to each other or to a question of the course's previous
+        exams, for the reviewer to judge (nothing when there are none, or they couldn't be compared)."""
+        previous = await self._previous_questions(ctx)
+        texts = [row["prompt"][:2000] for row in [*questions, *previous]]
+        try:
+            vectors = await self.ai.embed(texts, usage=self.usage)
+        except AppError as error:
+            logger.info("The questions couldn't be compared by meaning (%s)", error.code)
+            return ""
+        count = len(questions)
+        # The embeddings are unit vectors: their dot product is their cosine. Many previous exams make it a few
+        # million multiplications, done off the event loop.
+        pairs = await asyncio.to_thread(
+            lambda: [
+                (i, j)
+                for i in range(count)
+                for j in range(i + 1, len(texts))
+                if sum(map(mul, vectors[i], vectors[j])) >= _SAME_MEANING
+            ]
+        )
+        if not pairs:
+            return ""
+        lines = [
+            f"- Q{i + 1} and Q{j + 1}"
+            if j < count
+            else ctx.framer.block(
+                "previous_question",
+                f'Q{i + 1} and question {previous[j - count]["label"]} of "{previous[j - count]["exam"]}"',
+                previous[j - count]["prompt"][:1500],
+            )
+            for i, j in pairs
+        ]
+        return (
+            f"POSSIBLY THE SAME QUESTION (pairs close in meaning, found in code and not yet judged; numbers are version "
+            f"{label}'s). Report one as 'duplication' only when it is the same question: knowing one's answer gives the "
+            "other's, or it reuses a previous exam's question with little more than rewording. Questions on one topic "
+            "that ask different things are fine.\n" + "\n".join(lines)
+        )
+
+    async def _previous_questions(self, ctx: GenerationContext) -> list[dict[str, Any]]:
+        """The questions of the course's previous exams: uploaded, or written by ProfPilot for its other assessments."""
+        if ctx.record.course is None:
+            return []
+        own = ("professor_id", "eq", self.db.professor_id)
+        exams = await self.db.select(
+            "rated_exams", columns="id, title, exam_project_id", filters=[own, ("course_id", "eq", ctx.record.course.id)]
+        )
+        titles = {exam["id"]: exam["title"] for exam in exams if exam.get("exam_project_id") != ctx.record.id}
+        if not titles:
+            return []
+        rows = await self.db.select(
+            "rated_questions",
+            columns="rated_exam_id, label, prompt",
+            filters=[own, ("rated_exam_id", "in", list(titles))],
+            order=[("position", "asc")],
+        )
+        return [{**row, "exam": titles[row["rated_exam_id"]]} for row in rows]
 
     async def _apply_ai_issues(self, full: FullExam, issues: list[ReviewIssue]) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []

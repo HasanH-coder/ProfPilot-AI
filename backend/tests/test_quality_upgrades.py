@@ -23,7 +23,10 @@ from app.services.key_check import KEY_DISPUTE
 from tests.fakes import blind_solver, shown_questions
 from tests.helpers import auth, wait_for_run
 from tests.model import make_content, well_behaved_batch
+from tests.seed import seed_assessment, seed_course
+from tests.test_question_integrity import review
 from tests.test_revisions import ready_exam, run, version_a
+from tests.test_workflow import A_SETTINGS
 
 
 def mcq(prompt: str, choices: list[str], correct: str | None = None) -> QuestionContent:
@@ -287,6 +290,24 @@ def test_the_professors_rewording_drops_the_writers_intended_answer(api, supabas
     assert edited.status_code == 200, edited.text
     row = run(db_a.select("exam_questions", filters=[("id", "eq", question["id"])]))[0]
     assert row["intended_answer"] is None
+
+
+def test_the_reviewer_judges_a_question_close_in_meaning_to_one_of_a_previous_exam(api, supabase, db_a, ai):
+    course = run(seed_course(db_a))
+    exam = ready_exam(api, supabase, db_a, **{**A_SETTINGS, "course_id": course["id"]})
+    copied = version_a(exam)[0]["prompt"]
+    other = run(seed_assessment(db_a, course_id=course["id"]))
+    earlier = run(db_a.insert("rated_exams", {"course_id": course["id"], "origin": "generated", "exam_project_id": other["id"],
+                                              "title": "Midterm 2025"}))[0]  # fmt: skip
+    run(db_a.insert("rated_questions", [
+        {"rated_exam_id": earlier["id"], "position": 1, "label": "3", "prompt": copied + " Explain briefly."},
+        {"rated_exam_id": earlier["id"], "position": 2, "label": "4", "prompt": "Name the river that flows through Paris."},
+    ]))  # fmt: skip
+    review(api, exam["id"])
+    judged = ai.calls_for("review_exam")[-1]["input"].split("POSSIBLY THE SAME QUESTION", 1)[1]
+    # The copy, as data, and nothing of an unrelated question or of this assessment's own exam in the rated list.
+    assert 'Q1 and question 3 of "Midterm 2025"' in judged and judged.count("| previous_question |") == 1
+    assert "river" not in judged
 
 
 def test_a_check_that_cannot_run_never_stops_the_keys(api, supabase, db_a, ai):
