@@ -275,6 +275,60 @@ export type Database = {
           },
         ];
       };
+      course_level_definitions: {
+        Row: {
+          course_id: string;
+          created_at: string;
+          easy: string;
+          hard: string;
+          id: string;
+          medium: string;
+          professor_id: string;
+          source: string;
+          updated_at: string;
+          written_from: string | null;
+        };
+        Insert: {
+          course_id: string;
+          created_at?: string;
+          easy: string;
+          hard: string;
+          id?: string;
+          medium: string;
+          professor_id?: string;
+          source: string;
+          updated_at?: string;
+          written_from?: string | null;
+        };
+        Update: {
+          course_id?: string;
+          created_at?: string;
+          easy?: string;
+          hard?: string;
+          id?: string;
+          medium?: string;
+          professor_id?: string;
+          source?: string;
+          updated_at?: string;
+          written_from?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "course_level_definitions_course_id_fkey";
+            columns: ["course_id"];
+            isOneToOne: true;
+            referencedRelation: "courses";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "course_level_definitions_professor_id_fkey";
+            columns: ["professor_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       courses: {
         Row: {
           code: string;

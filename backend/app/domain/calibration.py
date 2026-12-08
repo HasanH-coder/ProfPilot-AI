@@ -225,6 +225,26 @@ def render_calibration(calibration: Calibration | None, framer: Framer) -> str:
     return "\n".join(lines)
 
 
+class Definitions(Protocol):
+    easy: str
+    medium: str
+    hard: str
+
+
+def render_level_definitions(definitions: Definitions | None, framer: Framer) -> str:
+    """What each level means in the course, in the professor's (or ProfPilot's first) words, for a prompt.
+    The text may be the professor's own, so it is framed as data. Empty when the course has none."""
+    if definitions is None:
+        return ""
+    text = "\n".join(f"{level.upper()}: {' '.join(getattr(definitions, level).split())}" for level in LEVELS)
+    return (
+        "WHAT THE LEVELS MEAN IN THIS COURSE (the professor's definitions of easy, medium and hard: the kind of "
+        "question each level is for their students). Follow them whenever you choose, plan, write or check a "
+        "question's level; the share of students expected to answer correctly still places each level.\n"
+        + framer.block("level_definitions", "what the levels mean in this course", text)
+    )
+
+
 def summarize(rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     """Counts for the generation page: how many questions carry evidence, per level, and how many are only predicted."""
     counts = {"questions": 0, "easy": 0, "medium": 0, "hard": 0, "predicted": 0}

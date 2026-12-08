@@ -9,8 +9,17 @@ from fastapi import APIRouter, Depends, Response, status
 from app.ai.openai_service import OpenAIService
 from app.api.deps import get_ai, get_db
 from app.db.supabase import Database
+from app.schemas.ai import LevelDefinitions
 from app.schemas.common import parse_id
-from app.schemas.rated_exams import CalibrationSummaryOut, CreateRatedExamIn, RatedExamOut, SaveRatingsIn
+from app.schemas.rated_exams import (
+    CalibrationSummaryOut,
+    CreateRatedExamIn,
+    LevelDefinitionsIn,
+    LevelDefinitionsOut,
+    RatedExamOut,
+    SaveRatingsIn,
+)
+from app.services.level_definitions import LevelDefinitionService
 from app.services.rated_exams import RatedExamService
 
 router = APIRouter(prefix="/api", tags=["rated-exams"])
@@ -26,6 +35,37 @@ async def list_rated_exams(course_id: str, db: Database = Depends(get_db)) -> li
 async def rated_exams_summary(course_id: str, db: Database = Depends(get_db)) -> CalibrationSummaryOut:
     """How many questions of the course carry the professor's own evidence, for the generation page."""
     return CalibrationSummaryOut.model_validate(await RatedExamService(db).summary_for_course(course_id))
+
+
+@router.get("/courses/{course_id}/level-definitions")
+async def get_level_definitions(course_id: str, db: Database = Depends(get_db)) -> LevelDefinitionsOut | None:
+    """What easy, medium and hard mean in the course, or null when nothing is written yet."""
+    row = await LevelDefinitionService(db).get(course_id)
+    return LevelDefinitionsOut.model_validate(row) if row else None
+
+
+@router.put("/courses/{course_id}/level-definitions")
+async def save_level_definitions(course_id: str, body: LevelDefinitionsIn, db: Database = Depends(get_db)) -> LevelDefinitionsOut:
+    """Saves the professor's own definitions of the levels."""
+    definitions = LevelDefinitions(easy=body.easy, medium=body.medium, hard=body.hard)
+    return LevelDefinitionsOut.model_validate(await LevelDefinitionService(db).save(course_id, definitions))
+
+
+@router.post("/courses/{course_id}/level-definitions/draft")
+async def draft_level_definitions(
+    course_id: str, db: Database = Depends(get_db), ai: OpenAIService = Depends(get_ai)
+) -> LevelDefinitionsOut:
+    """ProfPilot writes the definitions, from the professor's ratings or else from the course material."""
+    return LevelDefinitionsOut.model_validate(await LevelDefinitionService(db, ai).draft(course_id))
+
+
+@router.post("/courses/{course_id}/level-definitions/rerate")
+async def rerate_with_definitions(
+    course_id: str, db: Database = Depends(get_db), ai: OpenAIService = Depends(get_ai)
+) -> list[RatedExamOut]:
+    """Suggests the levels of the course's previous exams again by the definitions; the professor's ratings stay."""
+    exams = await LevelDefinitionService(db, ai).rerate(course_id)
+    return [RatedExamOut.model_validate(exam) for exam in exams]
 
 
 @router.post("/rated-exams", status_code=status.HTTP_201_CREATED)

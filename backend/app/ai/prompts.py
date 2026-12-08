@@ -523,7 +523,30 @@ def level_suggestion_instructions(framer: DataFramer, scale: str) -> str:
         "THE PROFESSOR'S OWN RATINGS. When a DIFFICULTY CALIBRATION is given, it holds questions this professor "
         "rated for these students: it outweighs the generic scale. Choose for each question the level whose "
         "examples it most resembles in what it asks of students.",
+        "THE PROFESSOR'S DEFINITIONS. When WHAT THE LEVELS MEAN IN THIS COURSE is given, it says in words what "
+        "kind of question each level is for this professor. It outweighs everything else here: choose for each "
+        "question the level whose definition it fits.",
         "OUTPUT. One suggestion per question, with the question's number as given, for every question listed.",
+        PREVIOUS_EXAMS,
+    )
+
+
+def level_definition_instructions(framer: DataFramer, scale: str) -> str:
+    return preamble(
+        framer,
+        "TASK. Write what easy, medium and hard mean in one course, for its professor to read and edit: one to "
+        "three plain sentences per level, about the KIND of question each level is in this course (what it asks "
+        "students to do: recall, a routine one-step use of an idea, several steps, connecting ideas, a new "
+        "situation), with a short example of such a task from the course where it helps.",
+        "THE SCALE. Each level also has a share of students expected to answer correctly: " + scale + " Your "
+        "definitions describe the questions that land in each band; don't restate the percentages.",
+        "WHAT TO WRITE FROM. When a DIFFICULTY CALIBRATION is given, it holds questions the professor rated for "
+        "their students: describe what the questions they rated at each level have in common, so the definitions "
+        "match their ratings. Otherwise, write from the course material listed, for students meeting it for the "
+        "first time.",
+        "STYLE. Address no one, write no headings, and keep each level to at most 60 words. Name the course's own "
+        "ideas where they make a level concrete. Difficulty comes from the thinking asked for, never from length, "
+        "tricks or obscure facts: don't define hard as long or tricky.",
         PREVIOUS_EXAMS,
     )
 

@@ -76,6 +76,28 @@ class CreateRatedExamIn(ApiModel):
     document_id: str
 
 
+DefinitionText = Annotated[str, Field(min_length=1, max_length=1000)]
+
+
+class LevelDefinitionsIn(ApiModel):
+    """The professor's own words for what each level means in the course."""
+
+    easy: DefinitionText
+    medium: DefinitionText
+    hard: DefinitionText
+
+
+class LevelDefinitionsOut(ApiModel):
+    course_id: str
+    easy: str
+    medium: str
+    hard: str
+    # Who wrote the version shown: ProfPilot ("ai") or the professor, and what ProfPilot wrote it from.
+    source: Literal["ai", "professor"]
+    written_from: Literal["ratings", "material"] | None
+    updated_at: str | None
+
+
 class CalibrationSummaryOut(ApiModel):
     """What a course's rated exams add up to, for the generation page's checkbox."""
 

@@ -334,6 +334,14 @@ class LevelSuggestions(BaseModel):
     suggestions: list[LevelSuggestion]
 
 
+class LevelDefinitions(BaseModel):
+    """What each level means in one course: a sentence or two each, about the kind of question it is."""
+
+    easy: str
+    medium: str
+    hard: str
+
+
 class ExtractedExam(BaseModel):
     """The questions of one previous exam, in order."""
 
