@@ -207,8 +207,8 @@ def _flat(words: str) -> str:
     return " / ".join(line.strip() for line in words.splitlines() if line.strip())
 
 
-def render_all_slides(index: SlideIndex, framer: DataFramer) -> str:
-    """Every word of every slide of every lecture, each slide under its id, for planning."""
+def render_all_slides(index: SlideIndex, framer: DataFramer, heading: str | None = None) -> str:
+    """Every word of every slide of these lectures, each slide under its id: for planning, every lecture."""
     if not index:
         return ""
     slides = sum(len(pages) for pages in index.pages.values())
@@ -225,10 +225,11 @@ def render_all_slides(index: SlideIndex, framer: DataFramer) -> str:
             lines.append(f"{ref}:p{page}{shows}: {words or '(no words)'}")
         blocks.append(framer.block("slides", f'{ref} "{doc.original_name}", {len(lines)} slides', "\n".join(lines)))
     shortened = " Long slides' words are shortened to fit." if limit else ""
-    return (
+    heading = heading or (
         "ALL SLIDES (every word of every slide of every lecture, taken from the files themselves; cite slides "
-        f"by id, e.g. F1:p8; F1, F2… number the files as listed here, not the lectures).{shortened}\n" + "\n\n".join(blocks)
+        "by id, e.g. F1:p8; F1, F2… number the files as listed here, not the lectures)."
     )
+    return f"{heading}{shortened}\n" + "\n\n".join(blocks)
 
 
 def render_slides(refs: Iterable[str], index: SlideIndex, framer: DataFramer) -> str:

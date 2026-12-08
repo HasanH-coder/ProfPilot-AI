@@ -252,6 +252,20 @@ SLIDES_AVAILABLE = (
     "slides, so a question built on one states what students need."
 )
 
+# The interpreter's counterpart of SLIDES_AVAILABLE: it gets a lecture's slides only when no map describes it.
+INTERPRETER_SLIDES = (
+    "EVERY LECTURE IS AVAILABLE. Each selected lecture is given in one of two forms. A lecture in LECTURE "
+    "KNOWLEDGE comes as its map (analysed from every slide): its slides' words aren't repeated here, but the "
+    "planner and the question writers receive every word of them and see the slides themselves, so decide its "
+    "coverage from the map and name its topics with their slides or pages. A lecture with no LECTURE KNOWLEDGE "
+    "yet comes as LECTURE SLIDES, every word of every slide: it is fully available, so cover it from them. A "
+    "slide marked as showing pictures, and a figure or table that LECTURE KNOWLEDGE notes as not in the text, is "
+    "shown to the question writers as an image of the slide (its diagrams, charts, tables, code and YAML exactly "
+    "as drawn): it is available, so never call it missing or unavailable, never tell writers to avoid or not "
+    "reconstruct it, and never warn that it can't be used. Students never see the slides, so a question built on "
+    "one states what students need."
+)
+
 FORMULA_FIDELITY = (
     "FORMULAS. Text extracted from PDFs can garble mathematics (a '!' or '$' where a minus or "
     "parenthesis belongs, letters such as '𝒇' or '𝒆', broken fractions). Never copy such text into a "
@@ -596,7 +610,7 @@ def interpreter_instructions(framer: DataFramer) -> str:
         "coverage.source_documents, give the file name with the topic's slides or pages. Prefer topics "
         "whose supported levels fit the Bloom's split, and say in warnings when the split asks for "
         "levels the selected material barely supports.",
-        SLIDES_AVAILABLE,
+        INTERPRETER_SLIDES,
         "PROVENANCE. Mark every value's source: 'professor' if the professor set it in the "
         "settings or stated it explicitly; 'ai_inferred' if it clearly follows from what they "
         "wrote or uploaded; 'ai_assumption' if you chose it because generation needs it. "
