@@ -302,6 +302,8 @@ export const QuestionCard = memo(function QuestionCard({
         <ol className="flex flex-col gap-1.5" aria-label="Choices">
           {question.choices.map((choice) => {
             const correct = showKey && keyed && choice.id === question.correctChoice;
+            // What a student who picks this wrong choice got wrong, as the question's writer meant it.
+            const error = showKey && !correct ? question.choiceErrors?.[choice.id] : undefined;
             return (
               <li
                 key={choice.id}
@@ -311,7 +313,10 @@ export const QuestionCard = memo(function QuestionCard({
                 )}
               >
                 <span className="font-medium">{choice.id}.</span>
-                <QuestionText text={choice.text} className="min-w-0 flex-1" />
+                <div className="min-w-0 flex-1">
+                  <QuestionText text={choice.text} />
+                  {error && <p className="mt-0.5 text-xs text-muted-foreground">Student error: {error}</p>}
+                </div>
                 {correct && (
                   <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
                     <CircleCheck className="size-3.5" />

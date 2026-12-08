@@ -268,6 +268,24 @@ When the key is written later, a key that the writer or the cheap first solve di
 
 The bands overlap, so the published 0.80–0.88 range would miss most rewordings and still flag different questions. No threshold can decide alone. The quality check therefore embeds the exam's questions and the course's previous exam questions, from uploaded exams and from ProfPilot's other assessments, and passes every pair at 0.72 or above to the reviewer. The reviewer reports a pair as duplication only when it is the same question. This costs fractions of a cent per review. A failed embedding never stops the review.
 
+## Built in December 2026: difficulty checked against evidence, and distractor errors
+
+These are items 6, 7 and 8 of the published review's roadmap. Its item 5, the golden set, needs a subject expert's labels and is not built yet.
+
+**Predicted against actual difficulty.** When ProfPilot records an exam it wrote among the course's rated exams, it also stores the level it expected for each question in `rated_questions.predicted_difficulty`. Entering how students did no longer erases that level, and clearing a result brings it back. Once one such question has results, the Sources page shows a per-course table of expected against actual levels, with a count of how often they matched and which way they missed. Each rated question also says what ProfPilot expected. This is the first real measure of whether ProfPilot's easy, medium and hard can be trusted.
+
+**Difficulty by comparison.** The quality check now compares each question with up to 12 of the course's rated questions, as many as four per level. It asks the light model one question per pair: is the new question harder, easier or about the same? Neither side's level or results are shown. Code then places the question on the course's scale:
+
+- below the shares of the rated questions it is harder than;
+- above the shares of those it is easier than;
+- at the share of one it is about as hard as.
+
+The placement that contradicts the fewest judgements wins. When every placement contradicts more than a third of them, the question is not placed.
+
+A question placed wholly on one side of its planned level is reported as a difficulty warning; nothing is changed. Rated questions the professor gave only a level count at that level's typical share. The assessment's own exam is never a reference. The check needs at least three rated questions and costs one short light-model request per question. A failed comparison leaves that question unchecked.
+
+**The error behind each wrong choice.** Writers of questions without keys now name, for each wrong choice, the misconception or slip that leads a student to it. This applies to the question writer, the variant writer and the reviser. A wrong choice without an error is sent back as weak. The errors are stored by choice text in `exam_questions.choice_errors`, so they follow a choice through reordering and lapse when the professor rewrites it. The professor sees them under each choice whenever answers are shown. They are never sent to the key writer or the blind solver, whose independence they would spoil. Counting which choices students actually pick on rated exams, the second half of this item, needs a way to enter per-choice counts and is not built yet.
+
 ## Conclusion
 
 The research reframes what limits ProfPilot. Model capability no longer does: current models already produce items whose discrimination matches standardised tests. The limits are verification and measurement. The failures that remain are semantic: a second defensible answer, a wrong key, a difficulty label with no link to real student results. Those are exactly the failures LLM self-review catches worst. ProfPilot's quality ceiling is therefore set by how *independent* its checks are, not by how strong its writer is. A blind per-question solve, a small vote on disputed items, and plain rule checks will likely do more than moving to a larger model. That is an inference, and the golden set should confirm it.

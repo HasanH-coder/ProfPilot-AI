@@ -31,7 +31,7 @@ QUESTION_COLUMNS = (
     "id, exam_id, version_id, section_id, slot_id, position, type, difficulty, cognitive_level, points, prompt, "
     "choices, correct_choice, subparts, answer, solution, rubric, explanation, concepts, "
     "learning_objectives, source_refs, figure_document_id, estimated_minutes, status, "
-    "needs_solution_review, intended_answer, created_at, updated_at"
+    "needs_solution_review, intended_answer, choice_errors, created_at, updated_at"
 )
 # The fields a revision snapshot captures and a restore puts back.
 SNAPSHOT_FIELDS = (
@@ -55,6 +55,7 @@ SNAPSHOT_FIELDS = (
     "section_id",
     "needs_solution_review",
     "intended_answer",
+    "choice_errors",
 )
 VERSION_LABELS = "ABCDEFGHIJKLMNOPQRST"
 _POINTS_TOLERANCE = 0.01
@@ -91,8 +92,10 @@ class FullExam:
 
 def draft_to_content(draft: QuestionDraft) -> QuestionContent:
     """A question written without its answer key, as stored: every key field empty until the key is
-    written (on request, from the saved wording), and the text of the choice its writer meant as correct."""
+    written (on request, from the saved wording), the text of the choice its writer meant as correct, and the
+    student error it named behind each other choice."""
     intended = (draft.intended_choice or "").strip().upper()
+    named = {item.choice.strip().upper(): item.error.strip() for item in draft.choice_errors or []}
     return normalize_content(
         QuestionContent(
             type=draft.type,
@@ -117,6 +120,11 @@ def draft_to_content(draft: QuestionDraft) -> QuestionContent:
             estimated_minutes=draft.estimated_minutes,
             figure_document_id=draft.figure_document_id,
             intended_answer=next((choice.text for choice in draft.choices or [] if choice.id == intended), None),
+            choice_errors=(
+                {c.text: named[c.id] for c in draft.choices or [] if c.id != intended and named.get(c.id)}
+                if draft.type == "mcq"
+                else None
+            ),
         )
     )
 
@@ -228,6 +236,14 @@ def question_problems(
             )
         if content.cognitive_level == "create" and not manual:
             problems.append(f"{label} is multiple choice, which can't assess the Create level; use another level.")
+        if content.choice_errors is not None and not manual:
+            # Only a writer of a question without its key names them (see QuestionDraft.choice_errors).
+            unnamed = [c.id for c in choices if c.text != content.intended_answer and not content.choice_errors.get(c.text)]
+            if unnamed:
+                problems.append(
+                    f"{label}: name in choice_errors the student error behind each wrong choice ({', '.join(unnamed)}). A "
+                    "wrong choice no real misconception or slip leads to is weak: replace it."
+                )
     else:
         if content.choices or content.correct_choice:
             problems.append(f"{label} is not multiple choice, so it must not have choices.")
@@ -588,6 +604,7 @@ def content_to_row(
         "estimated_minutes": round(content.estimated_minutes, 1),
         "needs_solution_review": False,
         "intended_answer": content.intended_answer if content.type == "mcq" else None,
+        "choice_errors": content.choice_errors if content.type == "mcq" else None,
     }
 
 
@@ -656,6 +673,13 @@ def source_labels(row: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(ref["label"] for ref in [*exact, *others]))
 
 
+def choice_errors_by_id(row: dict[str, Any]) -> dict[str, str] | None:
+    """The student error behind each wrong choice, by choice id, for the choices that still read as they were
+    written (a choice the professor rewrote has none). None when the question's writer named none."""
+    errors = row.get("choice_errors") or {}
+    return {choice["id"]: errors[choice["text"]] for choice in row.get("choices") or [] if choice["text"] in errors} or None
+
+
 def serialize_question(row: dict[str, Any], number: int, revision_count: int = 0) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -672,6 +696,7 @@ def serialize_question(row: dict[str, Any], number: int, revision_count: int = 0
         "prompt": row["prompt"],
         "choices": row.get("choices"),
         "correctChoice": row.get("correct_choice"),
+        "choiceErrors": choice_errors_by_id(row),
         "subparts": row.get("subparts"),
         "answer": row.get("answer"),
         "solution": row.get("solution"),

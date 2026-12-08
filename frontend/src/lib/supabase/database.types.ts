@@ -210,6 +210,7 @@ export type Database = {
           marks: number | null;
           percent_correct: number | null;
           position: number;
+          predicted_difficulty: string | null;
           professor_id: string;
           prompt: string;
           question_type: string | null;
@@ -226,6 +227,7 @@ export type Database = {
           marks?: number | null;
           percent_correct?: number | null;
           position: number;
+          predicted_difficulty?: string | null;
           professor_id?: string;
           prompt: string;
           question_type?: string | null;
@@ -242,6 +244,7 @@ export type Database = {
           marks?: number | null;
           percent_correct?: number | null;
           position?: number;
+          predicted_difficulty?: string | null;
           professor_id?: string;
           prompt?: string;
           question_type?: string | null;
@@ -655,6 +658,7 @@ export type Database = {
       exam_questions: {
         Row: {
           answer: string | null;
+          choice_errors: Json | null;
           choices: Json | null;
           cognitive_level: string | null;
           concepts: string[];
@@ -686,6 +690,7 @@ export type Database = {
         };
         Insert: {
           answer?: string | null;
+          choice_errors?: Json | null;
           choices?: Json | null;
           cognitive_level?: string | null;
           concepts?: string[];
@@ -717,6 +722,7 @@ export type Database = {
         };
         Update: {
           answer?: string | null;
+          choice_errors?: Json | null;
           choices?: Json | null;
           cognitive_level?: string | null;
           concepts?: string[];

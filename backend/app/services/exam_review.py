@@ -1,13 +1,16 @@
 """The AI quality check: an independent review of a generated exam.
 
-Two layers:
+Three layers:
 
 - deterministic checks in code (structure, answer keys, splits by marks per
   version, time, duplicates, version equivalence);
 - an independent review by the reasoning model, which solves every question
   itself and checks it against the spec and the course material, and judges
   the pairs of questions found close in meaning (in the exam, or with a question
-  of the course's previous exams).
+  of the course's previous exams);
+- a difficulty check: each question compared with the course's rated questions
+  by the light model, to find those that land away from their planned level
+  (see difficulty_check.py).
 
 The reviewer may repair only small, safe problems (a wrong MCQ key, a rubric
 that doesn't add up, a wrong solution, a minimally reworded stem). Each repair
@@ -31,6 +34,7 @@ from app.core.errors import AppError
 from app.db.supabase import Database
 from app.domain import distribution
 from app.schemas.ai import QuestionFix, ReviewIssue, ReviewOutput
+from app.services.difficulty_check import DifficultyCheck, describe
 from app.services.document_retrieval import DocumentRetrievalService, assign_refs, render_excerpts
 from app.services.exam_generation import GenerationContext, load_generation_context, question_effort
 from app.services.exam_store import (
@@ -49,6 +53,7 @@ from app.services.exam_store import (
 )
 from app.services.key_check import KeyChecker
 from app.services.lecture_knowledge import professor_formula_text, traced_to_professor, unverified_refs
+from app.services.rated_exams import RatedExamService
 from app.services.slides import REVIEW_IMAGES, image_parts, question_slides, render_question_sources, slide_images
 
 logger = logging.getLogger("profpilot.review")
@@ -81,8 +86,9 @@ class ExamReviewService:
             if full.questions:
                 # Leaks found in code go to the reviewer, which may remove one by a minimal rewording.
                 found = [issue["message"] for issue in _leak_issues(full)]
-                output = await self._ai_review(ctx, full, found)
+                output, misplaced = await asyncio.gather(self._ai_review(ctx, full, found), self._difficulty_issues(ctx, full))
                 issues.extend(await self._apply_ai_issues(full, output.issues))
+                issues.extend(misplaced)
                 summary = output.summary
                 minutes = output.estimated_total_minutes
             else:
@@ -369,6 +375,28 @@ class ExamReviewService:
             "other's, or it reuses a previous exam's question with little more than rewording. Questions on one topic "
             "that ask different things are fine.\n" + "\n".join(lines)
         )
+
+    async def _difficulty_issues(self, ctx: GenerationContext, full: FullExam) -> list[dict[str, Any]]:
+        """The questions their comparisons with the course's rated questions place away from their planned difficulty
+        (none when the course has too few rated questions)."""
+        references = await RatedExamService(self.db).references_for_assessment(ctx.record)
+        questions = full.version_questions(full.primary_version["id"])
+        sections = {section["id"]: section.get("instructions") or "" for section in full.sections}
+        misplaced = await DifficultyCheck(self.ai, self.usage, ctx.framer).misplaced(
+            questions, references, [sections.get(row.get("section_id"), "") for row in questions]
+        )
+        return [
+            _issue(
+                "warning",
+                "difficulty",
+                f"Question {index + 1} {describe(questions[index]['difficulty'], levels)}",
+                questions[index],
+                index + 1,
+                full.primary_version["label"],
+                source="check",
+            )
+            for index, levels in sorted(misplaced.items())
+        ]
 
     async def _previous_questions(self, ctx: GenerationContext) -> list[dict[str, Any]]:
         """The questions of the course's previous exams: uploaded, or written by ProfPilot for its other assessments."""

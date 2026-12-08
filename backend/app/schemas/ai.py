@@ -453,6 +453,9 @@ class QuestionContent(BaseModel):
     # For multiple choice: the text of the choice its writer meant as correct (QuestionDraft.intended_choice).
     # Kept with the question, never asked of the AI.
     intended_answer: SkipJsonSchema[str | None] = None
+    # For multiple choice: the student error behind each wrong choice, by the choice's text (QuestionDraft.choice_errors).
+    # Shown to the professor, never to students or to whoever writes or checks the key.
+    choice_errors: SkipJsonSchema[dict[str, str] | None] = None
 
 
 class GeneratedQuestion(QuestionContent):
@@ -468,6 +471,13 @@ class DraftSubpart(BaseModel):
     label: str
     prompt: str
     points: float = Field(gt=0, le=1000)
+
+
+class ChoiceError(BaseModel):
+    """The misconception or slip that leads a student to one wrong choice."""
+
+    choice: str
+    error: str
 
 
 class QuestionDraft(BaseModel):
@@ -490,6 +500,8 @@ class QuestionDraft(BaseModel):
     # For multiple choice: the id of the choice written to be correct, null otherwise. Never shown to
     # students: the answer key, written later, is checked against it.
     intended_choice: str | None
+    # For multiple choice: the error each wrong choice stands for; null otherwise.
+    choice_errors: list[ChoiceError] | None
 
 
 class GeneratedDraft(QuestionDraft):

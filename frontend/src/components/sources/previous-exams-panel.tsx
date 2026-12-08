@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { FileDropzone } from "@/components/assessment/file-dropzone";
 import { FileTypeIcon } from "@/components/assessment/file-type-icon";
+import { PredictionAccuracyTable } from "@/components/sources/prediction-accuracy";
 import { RatingEditor } from "@/components/sources/rating-editor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -265,6 +266,7 @@ export function PreviousExamsPanel({ courseId, courseCode, professorId, initialF
             })}
           </ul>
         )}
+        {generated.length > 0 && <PredictionAccuracyTable exams={generated} />}
       </div>
     </section>
   );

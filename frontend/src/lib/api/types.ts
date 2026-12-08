@@ -174,6 +174,8 @@ export type Question = {
   prompt: string;
   choices: Choice[] | null;
   correctChoice: string | null;
+  /** For multiple choice: the student error behind each wrong choice, by choice id, as its writer named it. */
+  choiceErrors?: Record<string, string> | null;
   subparts: Subpart[] | null;
   answer: string | null;
   solution: string | null;

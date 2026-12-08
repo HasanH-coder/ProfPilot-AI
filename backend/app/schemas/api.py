@@ -133,6 +133,8 @@ class QuestionOut(ApiModel):
     prompt: str
     choices: list[dict[str, Any]] | None
     correct_choice: str | None
+    # For multiple choice: the student error behind each wrong choice, by choice id, as its writer named it.
+    choice_errors: dict[str, str] | None = None
     subparts: list[dict[str, Any]] | None
     answer: str | None
     solution: str | None

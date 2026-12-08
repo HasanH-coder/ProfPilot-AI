@@ -169,6 +169,7 @@ export function RatingEditor({ exam, onSaved }: RatingEditorProps) {
                   ) : (
                     "Not rated yet"
                   )}
+                  {question.predictedDifficulty && basis !== "predicted" && ` · ProfPilot expected ${LEVEL_LABELS[question.predictedDifficulty]}`}
                 </p>
               </div>
             </li>

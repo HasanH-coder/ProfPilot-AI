@@ -21,6 +21,8 @@ class RatedQuestionOut(ApiModel):
     percent_correct: float | None
     difficulty: Level | None
     basis: Basis | None
+    # For a question ProfPilot wrote: the level it expected, kept once the professor enters how students did.
+    predicted_difficulty: Level | None = None
 
 
 class RatedExamOut(ApiModel):
