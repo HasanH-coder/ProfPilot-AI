@@ -49,6 +49,7 @@ vi.mock("@/lib/assessments/actions", () => ({
   createAssessmentDraft: vi.fn(async () => ({ draft: { examProjectId: "draft-1", folder: "prof/draft-1" } })),
   saveAssessmentDraft: vi.fn(async () => ({})),
   deleteAssessment: vi.fn(async () => ({})),
+  deleteAssessments: vi.fn(async (ids: string[]) => ({ deleted: ids, failed: [] })),
 }));
 vi.mock("@/lib/documents/actions", () => ({
   recordUploadedDocument: vi.fn(),

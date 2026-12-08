@@ -24,12 +24,13 @@ export const metadata: Metadata = { title: "Assessments" };
 export default async function AssessmentsPage({
   searchParams,
 }: PageProps<"/workspace/assessments">) {
-  // `deleted` is set after an assessment is deleted.
+  // `deleted` is set after assessments are deleted: how many.
   const [, { deleted, search }, allAssessments] = await Promise.all([
     getCurrentProfessor(),
     searchParams,
     getAssessments(),
   ]);
+  const deletedCount = typeof deleted === "string" && /^\d{1,4}$/.test(deleted) ? Number(deleted) : 0;
   const searchText = (typeof search === "string" ? search : "").trim();
   const assessments = allAssessments.filter(
     (assessment) =>
@@ -54,7 +55,7 @@ export default async function AssessmentsPage({
         {allAssessments.length > 0 && <CreateAssessmentLink />}
       </PageHeader>
 
-      {deleted === "1" && (
+      {deletedCount === 1 && (
         <Alert>
           <CircleCheck />
           <AlertTitle>Assessment deleted</AlertTitle>
@@ -63,9 +64,18 @@ export default async function AssessmentsPage({
           </AlertDescription>
         </Alert>
       )}
+      {deletedCount > 1 && (
+        <Alert>
+          <CircleCheck />
+          <AlertTitle>{deletedCount} assessments deleted</AlertTitle>
+          <AlertDescription>
+            The assessments and their uploaded files were permanently deleted.
+          </AlertDescription>
+        </Alert>
+      )}
 
       {assessments.length > 0 ? (
-        <AssessmentList assessments={assessments} />
+        <AssessmentList assessments={assessments} selectable />
       ) : (
         <Empty className="border border-dashed py-14">
           <EmptyHeader>
