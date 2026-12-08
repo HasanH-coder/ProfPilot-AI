@@ -58,11 +58,13 @@ test("only questions with both ProfPilot's level and the professor's results are
 });
 
 test("the table says how often ProfPilot's level matched, and which way it missed", async () => {
-  render(<PredictionAccuracyTable exams={[RESULTS]} />);
-  await expect.element(page.getByText(/matched your students' results for 2 of 4 questions/)).toBeVisible();
-  await expect.element(page.getByText(/1 question turned out easier than expected/)).toBeVisible();
-  await expect.element(page.getByText(/1 question turned out harder than expected/)).toBeVisible();
-  await expect.element(page.getByRole("row", { name: /^Hard 0 1 1$/ })).toBeVisible();
+  await render(<PredictionAccuracyTable exams={[RESULTS]} />);
+  await expect.element(page.getByText("2 of 4", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Harder than expected", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Easier than expected", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("row", { name: /^Hard Medium 1$/ })).toBeVisible();
+  await expect.element(page.getByRole("row", { name: /^Hard Hard 1$/ })).toBeVisible();
+  await expect.element(page.getByRole("row", { name: /^Hard Easy/ })).not.toBeInTheDocument();
 });
 
 test("nothing is shown before any question ProfPilot wrote has results", async () => {
