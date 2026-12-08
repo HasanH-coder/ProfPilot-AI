@@ -173,7 +173,7 @@ def test_the_ai_is_shown_only_what_students_really_did(api, ai, db_a):
     assert calibration.examples["hard"][0].prompt.startswith("Derive the gradient")
 
 
-def test_predicted_levels_are_never_evidence(db_a):
+def test_predicted_levels_are_never_evidence_until_the_professor_confirms_them(api, db_a):
     course = run(seed_course(db_a))
     assessment = run(seed_assessment(db_a, course_id=course["id"]))
     exam = run(
@@ -214,6 +214,18 @@ def test_predicted_levels_are_never_evidence(db_a):
     assert run(service.calibration_for_course(course["id"])) is None
     summary = run(service.summary_for_course(course["id"]))
     assert summary["questions"] == 0 and summary["predicted"] == 2
+
+    # The professor confirms the level ProfPilot expected for question 1: from then on it counts as their rating.
+    questions = run(service.get(exam["id"]))["questions"]
+    confirmed = api.put(
+        f"/api/rated-exams/{exam['id']}/ratings",
+        json={"ratings": [{"questionId": questions[0]["id"], "difficulty": "hard"}]},
+        headers=auth(),
+    ).json()
+    assert (confirmed["questions"][0]["difficulty"], confirmed["questions"][0]["basis"]) == ("hard", "rated")
+    assert confirmed["ratedCount"] == 1 and confirmed["predictedCount"] == 1
+    summary = run(service.summary_for_course(course["id"]))
+    assert summary["questions"] == 1 and summary["hard"] == 1 and summary["predicted"] == 1
 
 
 def test_an_assessment_reads_the_rated_exams_instead_of_its_own_uploads(api, ai, db_a):

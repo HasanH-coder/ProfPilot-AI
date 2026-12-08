@@ -254,8 +254,8 @@ export function PreviousExamsPanel({ courseId, courseCode, professorId, initialF
                       <p className="truncate text-sm font-medium" title={exam.title}>{exam.title}</p>
                       <p className="text-xs text-muted-foreground">
                         {exam.ratedCount > 0
-                          ? `${exam.ratedCount} of ${exam.questions.length} questions have your results.`
-                          : "Levels are ProfPilot's expectations, not results. Enter how students did to make them count."}
+                          ? `${exam.ratedCount} of ${exam.questions.length} questions have your results or your confirmed level.`
+                          : "Levels are ProfPilot's expectations, not results. Enter how students did, or confirm the levels you agree with, to make them count."}
                       </p>
                     </div>
                     {exam.ratedCount === 0 && <Badge variant="outline">Predicted</Badge>}
