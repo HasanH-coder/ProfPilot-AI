@@ -43,7 +43,7 @@ test("the editor shows each wrong choice's error beside its count and flags a ra
         difficulty: "easy",
         basis: "predicted",
         predictedDifficulty: "easy",
-        choices: CHOICES,
+        choices: [...CHOICES, { id: "D", text: null, correct: null, error: null }, { id: "E", text: null, correct: null, error: null }],
         choiceCounts: { A: 1, B: 30, C: 9 },
       },
     ],
@@ -51,8 +51,21 @@ test("the editor shows each wrong choice's error beside its count and flags a ra
     predictedCount: 1,
     unratedCount: 0,
   };
-  render(<RatingEditor exam={exam} onSaved={() => {}} />);
+  const { container } = await render(<RatingEditor exam={exam} onSaved={() => {}} />);
   await expect.element(page.getByText("Meant to catch: Forgot to apply the sigmoid")).toBeVisible();
   await expect.element(page.getByText(/Rarely picked distractor/)).toBeVisible();
   await expect.element(page.getByRole("spinbutton", { name: "Students who picked choice A of question 1" })).toHaveValue(1);
+
+  const responseInputs = Array.from(container.querySelectorAll<HTMLInputElement>("fieldset input"));
+  const rows = () => new Set(responseInputs.map((input) => input.getBoundingClientRect().top));
+  expect(responseInputs).toHaveLength(5);
+  expect(rows().size).toBe(1);
+
+  try {
+    await page.viewport(390, 844);
+    expect(rows().size).toBeGreaterThan(1);
+    expect(responseInputs.every((input) => input.getBoundingClientRect().right <= 390)).toBe(true);
+  } finally {
+    await page.viewport(1280, 900);
+  }
 });
