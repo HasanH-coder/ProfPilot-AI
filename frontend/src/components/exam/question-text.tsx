@@ -2,7 +2,7 @@ import katex from "katex";
 import type { ReactNode } from "react";
 import "katex/dist/katex.min.css";
 
-import { parseExamText } from "@/lib/exams/rich-text";
+import { legacyMath, parseExamText } from "@/lib/exams/rich-text";
 import { cn } from "@/lib/utils";
 
 function MathFormula({ source, original, display = false }: { source: string; original: string; display?: boolean }) {
@@ -48,9 +48,13 @@ export function MathText({ text }: { text: string }) {
 /**
  * Structured question content: prose, tables, LaTeX and literal code.
  */
-export function QuestionText({ text, className }: { text: string | null | undefined; className?: string }) {
+const shortComparison = /^[\p{L}]\s*[<>≤≥]\s*[+−-]?\d+(?:\.\d+)?$/u;
+
+export function QuestionText({ text, className, inlineMath = false }: { text: string | null | undefined; className?: string; inlineMath?: boolean }) {
   if (!text) return null;
-  const blocks = parseExamText(text);
+  const blocks = inlineMath && shortComparison.test(text.trim())
+    ? [{ kind: "math" as const, source: legacyMath(text), original: text }]
+    : parseExamText(text);
   return (
     <div className={cn("exam-rich-text flex min-w-0 flex-col gap-4 text-sm leading-relaxed", className)}>
       {blocks.map((block, index) =>
@@ -59,7 +63,9 @@ export function QuestionText({ text, className }: { text: string | null | undefi
             <code>{block.text}</code>
           </pre>
         ) : block.kind === "math" ? (
-          <div key={index} className="overflow-x-auto py-2"><MathFormula source={block.source} original={block.original} display /></div>
+          <div key={index} className={cn("overflow-x-auto", !inlineMath && "py-2")}>
+            <MathFormula source={block.source} original={block.original} display={!inlineMath} />
+          </div>
         ) : block.kind === "table" ? (
           <div key={index} className="overflow-x-auto rounded-lg border">
             <table className="w-full border-collapse text-left text-sm">
