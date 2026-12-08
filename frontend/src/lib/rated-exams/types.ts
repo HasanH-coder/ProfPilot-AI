@@ -60,6 +60,20 @@ export type QuestionRating = {
   choiceCounts?: Record<string, number> | null;
 };
 
+/**
+ * What easy, medium and hard mean in one course, in words. ProfPilot writes the first version (from the
+ * professor's ratings, else from the course material); once the professor edits it, it is theirs.
+ */
+export type LevelDefinitions = {
+  courseId: string;
+  easy: string;
+  medium: string;
+  hard: string;
+  source: "ai" | "professor";
+  writtenFrom: "ratings" | "material" | null;
+  updatedAt: string | null;
+};
+
 /** What a course's rated exams add up to, for the generation page. */
 export type RatedSummary = {
   exams: number;

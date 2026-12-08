@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { FileDropzone } from "@/components/assessment/file-dropzone";
 import { FileTypeIcon } from "@/components/assessment/file-type-icon";
+import { LevelDefinitionsBox } from "@/components/sources/level-definitions-box";
 import { PredictionAccuracyTable } from "@/components/sources/prediction-accuracy";
 import { RatingEditor } from "@/components/sources/rating-editor";
 import { Badge } from "@/components/ui/badge";
@@ -193,6 +194,11 @@ export function PreviousExamsPanel({ courseId, courseCode, professorId, initialF
       <div className="space-y-4 p-5">
         <FileDropzone labelledBy={titleId} onFiles={(chosen) => void addFiles(chosen)} />
         {activity && <p className="text-xs text-muted-foreground" role="status">{activity}</p>}
+        <LevelDefinitionsBox
+          courseId={courseId}
+          canRerate={(exams ?? []).some((exam) => exam.origin === "uploaded" && exam.questions.length > 0)}
+          onRerated={setExams}
+        />
 
         {files.length === 0 && generated.length === 0 ? (
           <p className="py-2 text-center text-xs text-muted-foreground">No previous exams saved for this course yet.</p>

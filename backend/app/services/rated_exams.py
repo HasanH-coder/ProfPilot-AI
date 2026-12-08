@@ -15,6 +15,7 @@ This is how "easy, medium and hard" is tied to one professor's own students:
 All reads and writes go through the professor's own database connection (Row Level Security).
 """
 
+import asyncio
 import logging
 from typing import Any
 
@@ -31,11 +32,12 @@ from app.domain.calibration import (
     has_evidence,
     rating_values,
     render_calibration,
+    render_level_definitions,
     summarize,
 )
 from app.domain.choice_counts import clean_counts, generated_choices, listed_choices, question_choices
 from app.domain.difficulty_scale import LEVELS, describe_scale
-from app.schemas.ai import ExtractedExam, ExtractedQuestion, LevelSuggestions
+from app.schemas.ai import ExtractedExam, ExtractedQuestion, LevelDefinitions, LevelSuggestions
 from app.schemas.common import parse_id
 from app.schemas.rated_exams import QuestionRatingIn
 from app.services.assessment_context import AssessmentContextService, AssessmentRecord
@@ -141,6 +143,19 @@ def serialize_exam(exam: dict[str, Any], questions: list[dict[str, Any]]) -> dic
         "predictedCount": sum(1 for row in ordered if row.get("basis") == "predicted"),
         "unratedCount": sum(1 for row in ordered if row.get("difficulty") is None),
     }
+
+
+async def course_definitions(db: Database, course_id: str | None) -> LevelDefinitions | None:
+    """What easy, medium and hard mean in the course, in words (see services/level_definitions.py): None when
+    it has none, or there is no course."""
+    if not course_id:
+        return None
+    row = await db.select_one(
+        "course_level_definitions",
+        columns="easy, medium, hard",
+        filters=[("professor_id", "eq", db.professor_id), ("course_id", "eq", course_id)],
+    )
+    return LevelDefinitions(easy=row["easy"], medium=row["medium"], hard=row["hard"]) if row else None
 
 
 def question_text(question: dict[str, Any]) -> str:
@@ -336,10 +351,12 @@ class RatedExamService:
         await gather_limited(_WRITE_AT_ONCE, [write(question_id, values) for question_id, values in changes])
         return await self.get(exam["id"])
 
-    async def suggest_levels(self, rated_exam_id: str) -> dict[str, Any]:
-        """Suggests a level for every question of a previous exam the professor hasn't rated yet. Each is saved as
-        ProfPilot's suggestion (basis "predicted"): shown to the professor to accept or change, and never used as
-        evidence of how students did until they do. Questions already rated are left exactly as they are."""
+    async def suggest_levels(self, rated_exam_id: str, *, redo: bool = False) -> dict[str, Any]:
+        """Suggests a level for every question of a previous exam the professor hasn't rated yet (with `redo`,
+        ProfPilot's earlier suggestions are made again too, e.g. after the course's definitions changed). Each is
+        saved as ProfPilot's suggestion (basis "predicted"): shown to the professor to accept or change, and never
+        used as evidence of how students did until they do. Questions the professor rated are left exactly as
+        they are."""
         if self.ai is None:
             raise AppError("The AI service isn't available here.", code="not_configured")
         exam = await self._exam_row(rated_exam_id)
@@ -349,13 +366,16 @@ class RatedExamService:
                 code="generated_exam",
             )
         questions = await self._questions([exam["id"]])
-        todo = [row for row in questions if row.get("difficulty") is None]
+        todo = [row for row in questions if row.get("difficulty") is None or (redo and row.get("basis") == "predicted")]
         if not todo:
             return serialize_exam(exam, questions)
 
         framer = DataFramer()
-        # The professor's ratings of the course's other exams show what the levels mean for their students.
-        rows, titles = await self._rows_for_course(exam["course_id"])
+        # The professor's ratings of the course's other exams show what the levels mean for their students, and
+        # the course's definitions say it in words.
+        (rows, titles), definitions = await asyncio.gather(
+            self._rows_for_course(exam["course_id"]), course_definitions(self.db, exam["course_id"])
+        )
         calibration = build_calibration([row for row in rows if row["rated_exam_id"] != exam["id"]], titles)
         listing = "\n\n".join(
             f"Q{number} [{row.get('question_type') or 'question'}"
@@ -378,6 +398,7 @@ class RatedExamService:
             input="\n\n".join(
                 part
                 for part in [
+                    render_level_definitions(definitions, framer),
                     render_calibration(calibration, framer),
                     "THE QUESTIONS TO SUGGEST A LEVEL FOR (application data)\n"
                     + framer.block("previous_exam", exam["title"], listing),
@@ -395,16 +416,13 @@ class RatedExamService:
         levels = {suggestion.number: suggestion.difficulty for suggestion in result.suggestions}
 
         async def write(row: dict[str, Any], level: str) -> None:
-            # Only a question still unrated: one the professor rated meanwhile keeps their rating.
+            # Only a question still as it was (unrated, or ProfPilot's suggestion): one the professor rated
+            # meanwhile keeps their rating.
+            still = ("difficulty", "is", None) if row.get("difficulty") is None else ("basis", "eq", "predicted")
             await self.db.update(
                 "rated_questions",
                 {"difficulty": level, "basis": "predicted", "predicted_difficulty": level},
-                filters=[
-                    *self._own(),
-                    ("id", "eq", row["id"]),
-                    ("rated_exam_id", "eq", exam["id"]),
-                    ("difficulty", "is", None),
-                ],
+                filters=[*self._own(), ("id", "eq", row["id"]), ("rated_exam_id", "eq", exam["id"]), still],
                 columns="id",
             )
 
@@ -538,6 +556,11 @@ class RatedExamService:
         if record.course is None or not record.use_rated_exams:
             return None
         return await self.calibration_for_course(record.course.id)
+
+    async def definitions_for_assessment(self, record: AssessmentRecord) -> LevelDefinitions | None:
+        """What the levels mean in the assessment's course, in the professor's (or ProfPilot's) words. Used even
+        when the course's rated exams are not: they are what the professor said the levels mean, not evidence."""
+        return await course_definitions(self.db, record.course.id if record.course else None)
 
     async def references_for_assessment(self, record: AssessmentRecord) -> list[Example]:
         """The rated questions an assessment's questions are compared with, a few per level, each whole as saved:

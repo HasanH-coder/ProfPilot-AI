@@ -23,7 +23,7 @@ from app.core.config import settings
 from app.core.errors import ConflictError
 from app.core.timing import timed
 from app.db.supabase import Database
-from app.domain.calibration import render_calibration
+from app.domain.calibration import render_calibration, render_level_definitions
 from app.domain.distribution import bloom_conflicts
 from app.schemas.ai import BloomSpec, DifficultySpec, ExamSpec, FormatSpec, InterpretationOutput
 from app.schemas.common import parse_id
@@ -120,7 +120,10 @@ class PromptInterpreterService:
             await run.stage("analyzing_previous_exams")
         style = await StyleAnalysisService(self.db, self.ai, self.usage).ensure_profile(assessment_id, documents)
         preferences = await self.context.get_preferences()
-        calibration = await RatedExamService(self.db).calibration_for_assessment(record)
+        rated = RatedExamService(self.db)
+        calibration, definitions = await asyncio.gather(
+            rated.calibration_for_assessment(record), rated.definitions_for_assessment(record)
+        )
 
         if run:
             await run.stage("interpreting")
@@ -137,6 +140,7 @@ class PromptInterpreterService:
             # Every word of every slide: the authority on what each lecture contains (see slides.py).
             render_all_slides(SlideIndex.build(documents, pages), framer),
             render_style_profile(style, framer),
+            render_level_definitions(definitions, framer),
             render_calibration(calibration, framer),
             render_settings(record),
             render_professor_instructions(record),

@@ -64,6 +64,7 @@ OWNED = {
     "exam_builder_messages",
     "rated_exams",
     "rated_questions",
+    "course_level_definitions",
 }
 
 DEFAULTS: dict[str, dict[str, Any]] = {
@@ -151,6 +152,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "choice_errors": None,
     },
     "rated_questions": {"predicted_difficulty": None, "choices": None, "choice_counts": None},
+    "course_level_definitions": {"written_from": None},
     "question_revisions": {"instruction": None},
     "ai_runs": {
         "exam_id": None,

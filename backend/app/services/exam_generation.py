@@ -43,7 +43,7 @@ from app.core.errors import AppError, ConflictError, InvalidInputError
 from app.core.timing import timed
 from app.db.supabase import Database
 from app.domain import distribution
-from app.domain.calibration import Calibration, render_calibration
+from app.domain.calibration import Calibration, render_calibration, render_level_definitions
 from app.domain.exam_style import StyleNumbers, length_problems, mix_problems, style_numbers, type_problems
 from app.domain.item_flaws import arrange_choices
 from app.domain.setup import BLOOM_PRESETS
@@ -53,6 +53,7 @@ from app.schemas.ai import (
     DraftBatch,
     ExamPlan,
     ExamSpec,
+    LevelDefinitions,
     PlannedQuestion,
     PlannedSection,
     QuestionBatch,
@@ -159,6 +160,8 @@ class GenerationContext:
     files: dict[str, "asyncio.Future[bytes]"] = field(default_factory=dict)
     # What the professor's rated exams show easy, medium and hard to be for their students (None without any).
     calibration: Calibration | None = None
+    # What easy, medium and hard mean in the course, in words (None when nothing is written).
+    level_definitions: LevelDefinitions | None = None
 
     @property
     def slides(self) -> SlideIndex:
@@ -233,6 +236,7 @@ class GenerationContext:
         ]
         return [
             render_style_profile(self.style, framer, planned=self.spec.question_count_max or self.spec.question_count_min),
+            render_level_definitions(self.level_definitions, framer),
             render_calibration(self.calibration, framer),
             (
                 "IMAGE ATTACHMENTS (a question may show one by setting figure_document_id)\n"
@@ -280,10 +284,12 @@ async def load_generation_context(
     if snapshot is not None:
         spec = ExamSpec.model_validate(snapshot)
         brief = exam.get("enhanced_prompt_snapshot") or brief  # type: ignore[union-attr]
-    knowledge, pages, calibration = await asyncio.gather(
+    rated = RatedExamService(db)
+    knowledge, pages, calibration, definitions = await asyncio.gather(
         context.get_knowledge(documents),
         context.get_pages(documents),
-        RatedExamService(db).calibration_for_assessment(record),
+        rated.calibration_for_assessment(record),
+        rated.definitions_for_assessment(record),
     )
     return GenerationContext(
         record=record,
@@ -295,6 +301,7 @@ async def load_generation_context(
         knowledge=knowledge,
         pages=pages,
         calibration=calibration,
+        level_definitions=definitions,
     )
 
 
