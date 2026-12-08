@@ -129,26 +129,30 @@ export async function getPreviousExamSources(): Promise<Record<string, CourseSou
 export async function getRatedSummaries(): Promise<Record<string, RatedSummary>> {
   const supabase = await createClient();
   const [exams, questions] = await Promise.all([
-    supabase.from("rated_exams").select("id, course_id"),
+    supabase.from("rated_exams").select("id, course_id, origin"),
     supabase.from("rated_questions").select("rated_exam_id, difficulty, basis").in("basis", ["measured", "rated"]),
   ]);
   if (exams.error) throw new Error(`Could not load rated exams: ${exams.error.message}`);
   if (questions.error) throw new Error(`Could not load rated questions: ${questions.error.message}`);
   const courseOf = new Map(exams.data.map((exam) => [exam.id, exam.course_id]));
+  const uploaded = new Set(exams.data.filter((exam) => exam.origin === "uploaded").map((exam) => exam.id));
   const withEvidence = new Map<string, Set<string>>();
   const summaries: Record<string, RatedSummary> = {};
   for (const question of questions.data) {
     const courseId: string | undefined = courseOf.get(question.rated_exam_id);
     const level = LEVELS.find((item) => item === question.difficulty);
     if (!courseId || !level) continue;
-    const summary = (summaries[courseId] ??= { exams: 0, questions: 0, easy: 0, medium: 0, hard: 0 });
+    const summary = (summaries[courseId] ??= { exams: 0, sourceExams: 0, questions: 0, easy: 0, medium: 0, hard: 0 });
     summary.questions += 1;
     summary[level] += 1;
     const seen = withEvidence.get(courseId) ?? new Set<string>();
     seen.add(question.rated_exam_id);
     withEvidence.set(courseId, seen);
   }
-  for (const [courseId, seen] of withEvidence) summaries[courseId].exams = seen.size;
+  for (const [courseId, seen] of withEvidence) {
+    summaries[courseId].exams = seen.size;
+    summaries[courseId].sourceExams = [...seen].filter((id) => uploaded.has(id)).length;
+  }
   return summaries;
 }
 

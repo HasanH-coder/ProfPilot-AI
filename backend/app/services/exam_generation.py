@@ -1125,16 +1125,20 @@ class ExamGenerationService:
         # question's, or all of them, from the saved questions), so no quality check runs here either.
         await run.stage("finalizing")
         await self.store.update_exam(exam_id, {"status": "ready", "error_message": None})
-        # The exam joins the course's rated exams, each question with the level ProfPilot expected for it.
-        await RatedExamService(self.db).sync_generated_quietly(ctx.record.id)
         from app.services.exam_builder import start_finish_job  # avoids an import cycle
 
-        try:
-            if len(full.versions) > 1:
-                await start_finish_job(self.db, self.ai, full.exam, review=False, limited=False)
-        except ConflictError:
-            # Already creating the versions of this exam.
-            logger.info("Versions already being created for exam %s", exam_id)
+        async def start_versions() -> None:
+            try:
+                if len(full.versions) > 1:
+                    await start_finish_job(self.db, self.ai, full.exam, review=False, limited=False)
+            except ConflictError:
+                # Already creating the versions of this exam.
+                logger.info("Versions already being created for exam %s", exam_id)
+
+        # The exam joins the course's rated exams, each question with the level ProfPilot expected for it. That
+        # never fails the job (a problem is logged), and it runs beside starting the other versions, so it
+        # doesn't hold them up.
+        await asyncio.gather(start_versions(), RatedExamService(self.db).sync_generated_quietly(ctx.record.id))
 
     async def write_slots(
         self,

@@ -156,16 +156,19 @@ async def finalize_exam(exam_id: str, db: Database = Depends(get_db)) -> Finaliz
     finalized_at = datetime.now(UTC).isoformat()
     await store.update_exam(full.exam["id"], {"finalized_at": finalized_at})
     primary = full.primary_version
-    await PreferenceService(db).record_exam_finalized(
-        full.exam["exam_project_id"],
-        full.version_questions(primary["id"]),
-        full.spec,
-        len(full.versions),
-        [section["title"] for section in sorted(full.sections, key=lambda s: s["position"])],
+    # Beside learning the professor's preferences: the exam as the professor settled it (edits included)
+    # replaces ProfPilot's first expectations in the course's rated exams, unless the professor has already
+    # rated some of its questions. That never fails the request (a problem is logged).
+    await asyncio.gather(
+        PreferenceService(db).record_exam_finalized(
+            full.exam["exam_project_id"],
+            full.version_questions(primary["id"]),
+            full.spec,
+            len(full.versions),
+            [section["title"] for section in sorted(full.sections, key=lambda s: s["position"])],
+        ),
+        RatedExamService(db).sync_generated_quietly(full.exam["exam_project_id"]),
     )
-    # The exam as the professor settled it (edits included) replaces ProfPilot's first expectations in the
-    # course's rated exams, unless the professor has already rated some of its questions.
-    await RatedExamService(db).sync_generated_quietly(full.exam["exam_project_id"])
     return FinalizeOut(finalized_at=finalized_at)
 
 

@@ -37,4 +37,12 @@ export type RatedExam = {
 export type QuestionRating = { questionId: string; percentCorrect: number | null; difficulty: Level | null };
 
 /** What a course's rated exams add up to, for the generation page. */
-export type RatedSummary = { exams: number; questions: number; easy: number; medium: number; hard: number };
+export type RatedSummary = {
+  exams: number;
+  /** Of those, previous exams saved in Sources: only these replace previous exams uploaded on an assessment. */
+  sourceExams: number;
+  questions: number;
+  easy: number;
+  medium: number;
+  hard: number;
+};

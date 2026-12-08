@@ -389,7 +389,10 @@ export function AssessmentForm({ courses, sources = [], ratedSummaries = {}, sav
   const attachments = fileCount("additional_attachment");
   // The course's rated exams (Sources): when there are some, they can stand in for uploaded previous exams.
   const rated = values.courseId ? ratedSummaries[values.courseId] : undefined;
-  const usingRated = Boolean(rated && rated.questions > 0 && values.useRatedExams);
+  // Only previous exams saved in Sources replace the ones uploaded here (as the backend does); rated exams
+  // ProfPilot wrote calibrate difficulty but aren't style examples, so with only those, uploads still count.
+  const usingRated = Boolean(rated && rated.sourceExams > 0 && values.useRatedExams);
+  const setAside = usingRated ? fileCount("previous_exam") : 0;
   const materialFiles = fileCount("course_material");
   const materialSummary =
     [
@@ -734,7 +737,8 @@ export function AssessmentForm({ courses, sources = [], ratedSummaries = {}, sav
           section={section(
             "previousExams",
             usingRated && rated
-              ? `Using ${rated.exams} rated ${rated.exams === 1 ? "exam" : "exams"} from Sources`
+              ? `Using ${rated.sourceExams} rated ${rated.sourceExams === 1 ? "exam" : "exams"} from Sources` +
+                  (setAside > 0 ? ` · ${setAside} uploaded here set aside` : "")
               : filesSummary(fileCount("previous_exam"), "No previous assessments"),
           )}
           uploadsHidden={usingRated}
@@ -753,10 +757,19 @@ export function AssessmentForm({ courses, sources = [], ratedSummaries = {}, sav
                   <span className="block text-xs text-muted-foreground">
                     {rated.questions} rated {rated.questions === 1 ? "question" : "questions"} from {rated.exams}{" "}
                     {rated.exams === 1 ? "exam" : "exams"} in Sources ({rated.easy} easy, {rated.medium} medium, {rated.hard} hard).{" "}
-                    {values.useRatedExams
-                      ? "Untick to upload previous exams for this assessment only."
-                      : "Ticked, they replace the files uploaded below."}
+                    {rated.sourceExams === 0
+                      ? "They guide difficulty; previous exams uploaded below still guide the style."
+                      : values.useRatedExams
+                        ? "Untick to upload previous exams for this assessment only."
+                        : "Ticked, they replace the files uploaded below."}
                   </span>
+                  {setAside > 0 && (
+                    <span className="mt-1 block text-xs font-medium text-amber-700 dark:text-amber-400" role="status">
+                      {setAside} previous {setAside === 1 ? "exam" : "exams"} uploaded on this assessment{" "}
+                      {setAside === 1 ? "is" : "are"} set aside while this is ticked. {setAside === 1 ? "It is" : "They are"}{" "}
+                      kept, not deleted, and used again if you untick it.
+                    </span>
+                  )}
                 </span>
               </label>
             )
