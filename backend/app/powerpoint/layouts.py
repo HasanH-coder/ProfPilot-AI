@@ -75,6 +75,7 @@ class GenerationRequest(Spec):
     notes: str = Field(default="Include teaching cues and examples.", max_length=1000)
     image_instructions: str = Field(default="", max_length=1000)
     allow_images: bool = False
+    paired_visuals: bool = False
     review_outline: bool = False
     personalize: bool = True
     quality_check: bool = True

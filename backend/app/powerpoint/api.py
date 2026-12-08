@@ -22,7 +22,7 @@ from app.powerpoint.ai import EditRequest, apply_operations, check_outline, gene
 from app.powerpoint.assets import BUCKET, MAX_UPLOAD, asset_path, create_asset, export_images, read_asset
 from app.powerpoint.context import load_context
 from app.powerpoint.imports import infer_style, reconstruct
-from app.powerpoint.jobs import JOBS, JobRequest, cache_key, presentation_jobs, public_job
+from app.powerpoint.jobs import JOBS, JobRequest, PolishRequest, cache_key, illustration_plan, presentation_jobs, public_job
 from app.powerpoint.layouts import Outline, blank_slide, default_theme
 from app.powerpoint.live import Progress
 from app.powerpoint.online import import_online, lookup
@@ -409,10 +409,15 @@ async def usage(db: Database = Depends(get_db)):
     return await db.select("presentation_usage", filters=professor_rows(db), order=[("created_at", "desc")], limit=150)
 
 
+@router.get("/presentations/{presentation_id}/illustration-plan")
+async def plan_illustrations(presentation_id: UUID, db: Database = Depends(get_db)):
+    return illustration_plan(await get_deck(db, presentation_id))
+
+
 @router.post("/presentations/{presentation_id}/jobs", status_code=202)
 async def start_job(
     presentation_id: UUID,
-    body: JobRequest,
+    body: JobRequest | PolishRequest,
     db: Database = Depends(get_db),
     ai: OpenAIService = Depends(get_ai),
 ):
@@ -450,7 +455,10 @@ async def continue_job(
 ):
     row = await get_row(db, JOBS, job_id)
     if body:
-        problems = check_outline(body, row["request"]["slide_count"])
+        if row["status"] != "awaiting_outline":
+            raise ConflictError("This job is not awaiting an outline.")
+        request = JobRequest.model_validate(row["request"])
+        problems = check_outline(body, request.slide_count, paired=request.paired_visuals)
         if problems:
             raise InvalidInputError(problems[0])
     return public_job(await presentation_jobs.continue_job(db, ai, row, body))

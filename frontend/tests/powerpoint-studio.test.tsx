@@ -229,3 +229,60 @@ test("stopping slide generation clears the temporary edit and preserves the orig
   await expect.element(screen.getByRole("group", { name: "Text box: CPU Scheduling" })).toBeVisible();
   expect(stored().revision).toBe(0);
 });
+
+test("saved diagrams leave space for long connector captions in the studio", async () => {
+  const deck = fixture();
+  deck.slides[0].elements.push({
+    id: crypto.randomUUID(), type: "diagram", x: 6.52, y: 1.83, width: 6.1, height: 4.95,
+    style: { ...deck.slides[0].elements[0].style, size: 16 }, rotation: 0, locked: false, allow_overlap: false,
+    nodes: [
+      { id: "student", label: "Student laptop", column: 0, row: 0 },
+      { id: "network", label: "Affected: Unprotected network path", column: 1, row: 0 },
+      { id: "cloud", label: "Cloud portal", column: 2, row: 0 },
+      { id: "observer", label: "Unauthorized observer", column: 1, row: 1 },
+    ],
+    edges: [
+      { source: "student", target: "network", label: "Sends a message" },
+      { source: "network", target: "cloud", label: "Delivered unchanged" },
+      { source: "network", target: "observer", label: "Makes an unauthorized copy" },
+    ],
+  });
+  mockApi(deck);
+  const component = await render(<PresentationStudio id={deck.id} />);
+  const diagram = component.getByLabelText("Slide 1 canvas").getByRole("group", { name: "Diagram" });
+  await expect.element(diagram.getByText("Delivered unchanged")).toBeVisible();
+
+  const area = diagram.element();
+  const nodes = Array.from(area.querySelectorAll(".ppt-diagram-node"), (node) => node.getBoundingClientRect());
+  const captions = Array.from(area.querySelectorAll(".ppt-diagram-label"));
+  const intersects = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  expect(nodes).toHaveLength(4);
+  expect(captions).toHaveLength(3);
+  for (const caption of captions) {
+    expect(nodes.some((node) => intersects(node, caption.getBoundingClientRect()))).toBe(false);
+    expect(caption.scrollHeight).toBeLessThanOrEqual(caption.clientHeight + 1);
+  }
+});
+
+test("the saved-deck illustration dialog previews the image count before starting", async () => {
+  const deck = fixture();
+  const path = route + "/" + deck.id;
+  const received = vi.fn();
+  mockApi(deck, (requestPath, options) => {
+    if (requestPath === path + "/illustration-plan") return { revision: 0, pairs: 16, images: 16 };
+    if (requestPath === path + "/jobs" && options?.method === "POST") {
+      received(options.body);
+      return { id: "job", status: "failed", stage: "Test job", error: null, warnings: [], progress: 0 };
+    }
+  });
+  const component = await render(<PresentationStudio id={deck.id} />);
+  await component.getByRole("button", { name: "Illustrate lecture" }).click();
+  const dialog = page.getByRole("dialog", { name: "Illustrate lecture" });
+  await expect.element(dialog.getByText("16 high-quality AI images will be requested.")).toBeVisible();
+  expect(received).not.toHaveBeenCalled();
+  await dialog.getByRole("textbox", { name: "Visual direction (optional)" }).fill("Sculptural editorial illustrations");
+  await dialog.getByRole("button", { name: "Generate illustrations" }).click();
+  await expect.poll(() => received.mock.lastCall?.[0]).toEqual({
+    kind: "polish", revision: 0, image_instructions: "Sculptural editorial illustrations",
+  });
+});

@@ -41,31 +41,30 @@ function addLine(slide, from, to, color, arrow, key) {
 }
 
 function drawDiagram(slide, element, options) {
-  const { boxes, lines } = diagramGeometry(element.nodes, element.edges);
-  const point = (x, y) => ({ x: options.x + x * options.w, y: options.y + y * options.h });
+  const { boxes, lines, labels } = diagramGeometry(element.nodes, element.edges, {
+    width: options.w, height: options.h, size: element.style.size,
+  });
+  const point = (x, y) => ({ x: options.x + x, y: options.y + y });
+  const rect = ({ x, y, width: w, height: h }) => ({ ...point(x, y), w, h });
   const lineColor = hex(element.style.stroke ?? element.style.color);
+  const format = textFormat({ ...element.style, fill: null });
   for (const [index, line] of lines.entries()) {
-    const from = point(line.x1, line.y1);
-    const to = point(line.x2, line.y2);
-    addLine(slide, from, to, lineColor, true, `${element.id}-${index}`);
-    if (line.label) {
-      const x = (from.x + to.x) / 2;
-      const y = (from.y + to.y) / 2;
-      slide.addText(line.label, {
-        ...textFormat(element.style), fontSize: Math.min(11, element.style.size),
-        fill: { color: "FFFFFF" }, x: x - 0.45, y: y - 0.29, w: 0.9, h: 0.25, align: "center",
-      });
-    }
+    addLine(slide, point(line.x1, line.y1), point(line.x2, line.y2), lineColor, true, `${element.id}-${index}`);
   }
   for (const box of boxes) {
-    const { x, y } = point(box.x, box.y);
-    const bounds = { x, y, w: box.width * options.w, h: box.height * options.h };
+    const bounds = rect(box);
     slide.addShape("roundRect", {
-      ...bounds, radius: 0.12, fill: { color: hex(element.style.fill) ?? "F5EDF0" },
-      line: { color: lineColor },
+      ...bounds, radius: 0.12, fill: { color: box.highlight ? "086C71" : hex(element.style.fill) ?? "F5EDF0" },
+      line: { color: box.highlight ? "086C71" : lineColor, width: 0.9 },
     });
     slide.addText(box.label, {
-      ...bounds, ...textFormat({ ...element.style, fill: null }), align: "center", valign: "mid", margin: [0, 4, 0, 4],
+      ...bounds, ...format, fontSize: box.fontSize, bold: true, color: box.highlight ? "FFFFFF" : format.color, align: "center", valign: "mid", margin: [0, 4, 0, 4],
+    });
+  }
+  for (const label of labels) {
+    slide.addText(label.text, {
+      ...rect(label), ...format, fontSize: label.fontSize, align: label.legend ? "left" : "center", valign: "mid",
+      ...(label.marker ? { bold: true, color: "17293B", fill: { color: "FFFFFF" } } : {}),
     });
   }
 }
@@ -204,18 +203,13 @@ export async function writePresentation(deck, assets, output) {
   pptx.author = "ProfPilot AI";
   pptx.subject = deck.course;
   pptx.theme = { headFontFace: deck.theme.font, bodyFontFace: deck.theme.font, lang: "en-US" };
-  if (deck.theme.slide_numbers) {
-    pptx.defineSlideMaster({
-      title: "Academic", slideNumber: {
-        x: deck.width - 0.56, y: deck.height - 0.31, w: 0.35, h: 0.22, fontSize: 9,
-        color: "74636B", align: "right",
-      },
-    });
-  }
   const sources = new Map(deck.sources.map((source) => [source.id, source]));
-  for (const spec of deck.slides) {
-    const slide = pptx.addSlide(deck.theme.slide_numbers ? { masterName: "Academic" } : undefined);
-    slide.background = { color: hex(spec.background ?? deck.theme.background) };
+  for (const [index, spec] of deck.slides.entries()) {
+    const slide = pptx.addSlide();
+    const background = hex(spec.background ?? deck.theme.background);
+    slide.background = { color: background };
+    const [red, green, blue] = background.match(/../g).map((channel) => parseInt(channel, 16));
+    const footerColor = 0.299 * red + 0.587 * green + 0.114 * blue < 108 ? "BBC9D9" : "655C64";
     for (const element of spec.elements) renderObject(slide, element, assets, deck.theme);
     const citations = spec.citations.map(({ source_id, location }) => [sources.get(source_id).title, location].filter(Boolean).join(", "));
     const attribution = [...new Set(spec.elements.flatMap((element) => {
@@ -228,11 +222,17 @@ export async function writePresentation(deck, assets, output) {
       citations.length ? "Sources:\n" + citations.join("\n") : "",
       attribution.length ? "Image credits:\n" + attribution.join("\n") : "",
     ].filter(Boolean).join("\n\n");
+    if (deck.theme.slide_numbers) {
+      slide.addText(String(index + 1), {
+        x: deck.width - 0.56, y: deck.height - 0.31, w: 0.35, h: 0.22,
+        fontFace: deck.theme.font, fontSize: 9, margin: 0, color: footerColor, align: "right",
+      });
+    }
     if (citations.length) {
       const credit = citations.join(" · ");
       slide.addText(credit.length > 220 ? credit.slice(0, 217) + "…" : credit, {
         x: 0.3, y: deck.height - 0.30, w: deck.width - 1, h: 0.20,
-        margin: 0, color: "74636B", fontFace: deck.theme.font, fontSize: 8,
+        margin: 0, color: footerColor, fontFace: deck.theme.font, fontSize: 8,
       });
     }
     if (notes) slide.addNotes(notes);

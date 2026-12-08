@@ -364,9 +364,11 @@
 .ppt-slide-table th { background: #f5edf0; font-weight: 700; }
 .ppt-chart-svg, .ppt-diagram, .ppt-diagram svg, .ppt-line svg { width: 100%; height: 100%; }
 .ppt-diagram, .ppt-line { position: relative; width: 100%; height: 100%; }
-.ppt-diagram-node, .ppt-diagram-label { position: absolute; display: grid; place-items: center; text-align: center; }
-.ppt-diagram-node { border: 1px solid; border-radius: 0.45em; padding: 0.1em; }
-.ppt-diagram-label { transform: translate(-50%, -130%); padding: 0 0.12em; background: white; font-size: 0.66em; }
+.ppt-diagram-node, .ppt-diagram-label { position: absolute; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; text-align: center; }
+.ppt-diagram-node { border: 1px solid; border-radius: 0.45em; font-weight: 600; }
+.ppt-diagram-node, .ppt-diagram-label { overflow-wrap: anywhere; white-space: pre-line; line-height: 1.12; }
+.ppt-diagram-legend { text-align: left; justify-items: start; padding-inline: 0.16em; }
+.ppt-diagram-marker { border-radius: 0.25em; background: #fff; color: #17293b; font-weight: 700; }
 .ppt-line span { position: absolute; width: 0; height: 0; border-top: 3px solid transparent; border-bottom: 3px solid transparent; border-left: 6px solid; }
 .ppt-chart-pie { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: center; height: 100%; gap: 0.3em; }
 .ppt-chart-pie > div { width: min(80%, 100%); max-height: 100%; margin: auto; aspect-ratio: 1; border-radius: 50%; }

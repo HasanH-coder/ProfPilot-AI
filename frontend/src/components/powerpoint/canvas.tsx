@@ -49,25 +49,32 @@ export function useSlideImages(slide?: Slide, temporaryImage?: string | null): I
   return urls;
 }
 
-function DiagramView({ item }: { item: Extract<SlideElement, { type: "diagram" }> }) {
+function DiagramView({ item, bounds, scale }: {
+  item: Extract<SlideElement, { type: "diagram" }>; bounds: Geometry; scale: number;
+}) {
   const id = useId();
-  const { boxes, lines } = diagramGeometry(item.nodes, item.edges);
+  const { width, height } = bounds;
+  const { boxes, lines, labels } = diagramGeometry(item.nodes, item.edges, { width, height, size: item.style.size });
   const stroke = item.style.stroke ?? item.style.color;
+  const placement = (rect: Pick<Geometry, "x" | "y" | "width" | "height">) => ({
+    left: rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale,
+  });
   return <div className="ppt-diagram">
-    <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Diagram connections">
-      <defs><marker id={id} orient="auto" markerWidth="5" markerHeight="4" refX="4" refY="2" markerUnits="strokeWidth">
-        <path d="M0 0 L5 2 L0 4 Z" fill={stroke} />
-      </marker></defs>
-      {lines.map((line, index) => <line key={index} x1={line.x1 * 100} x2={line.x2 * 100}
-        y1={line.y1 * 100} y2={line.y2 * 100} stroke={stroke} strokeWidth="0.65" markerEnd={`url(#${id})`} />)}
+    <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label="Diagram connections">
+      <defs><marker id={id} orient="auto" markerWidth="0.12" markerHeight="0.11" refX="0.11" refY="0.055" markerUnits="userSpaceOnUse"
+        viewBox="0 0 5 4"><path d="M0 0 L5 2 L0 4 Z" fill={stroke} /></marker></defs>
+      {lines.map((line, index) => <line key={index} x1={line.x1} x2={line.x2}
+        y1={line.y1} y2={line.y2} stroke={stroke} strokeWidth="0.020" markerEnd={`url(#${id})`} />)}
     </svg>
-    {lines.map((line, index) => line.label ? <div className="ppt-diagram-label" key={index} style={{
-      left: `${(line.x1 + line.x2) * 50}%`, top: `${(line.y1 + line.y2) * 50}%`,
-    }}>{line.label}</div> : null)}
     {boxes.map((node) => <div className="ppt-diagram-node" key={node.id} style={{
-      left: `${node.x * 100}%`, top: `${node.y * 100}%`, width: `${node.width * 100}%`, height: `${node.height * 100}%`,
-      backgroundColor: item.style.fill ?? "#F5EDF0", borderColor: stroke,
+      ...placement(node), fontSize: node.fontSize * scale / 72, paddingInline: 0.06 * scale,
+      backgroundColor: node.highlight ? "#086C71" : item.style.fill ?? "#F5EDF0",
+      borderColor: node.highlight ? "#086C71" : stroke, color: node.highlight ? "#FFFFFF" : undefined,
     }}>{node.label}</div>)}
+    {labels.map((label, index) => <div className={cn("ppt-diagram-label", label.legend && "ppt-diagram-legend",
+      label.marker && "ppt-diagram-marker")} key={index} style={{
+      ...placement(label), fontSize: label.fontSize * scale / 72,
+    }}>{label.text}</div>)}
   </div>;
 }
 
@@ -119,8 +126,8 @@ function Equation({ latex }: { latex: string }) {
   return <div className="ppt-equation" dangerouslySetInnerHTML={{ __html: content }} />;
 }
 
-function SlideObjectView({ item, urls, accent, generatingImage }: {
-  item: SlideElement; urls: ImageMap; accent: string; generatingImage?: string | null;
+function SlideObjectView({ item, bounds, scale, urls, accent, generatingImage }: {
+  item: SlideElement; bounds: Geometry; scale: number; urls: ImageMap; accent: string; generatingImage?: string | null;
 }) {
   switch (item.type) {
     case "text": return item.bullets ? <ul className="ppt-slide-bullets">{item.text.split("\n").filter(Boolean)
@@ -149,7 +156,7 @@ function SlideObjectView({ item, urls, accent, generatingImage }: {
       <tbody>{item.rows.slice(1).map((row, index) => <tr key={index}>{row.map((value, cell) => <td key={cell}>{value}</td>)}</tr>)}</tbody>
     </table>;
     case "chart": return <ChartView item={item} accent={accent} />;
-    case "diagram": return <DiagramView item={item} />;
+    case "diagram": return <DiagramView item={item} bounds={bounds} scale={scale} />;
     case "line":
     case "connector": return <div className="ppt-line">
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -190,6 +197,10 @@ export function SlideCanvas({
   const editable = Boolean(onSelect);
   const width = fit * zoom;
   const scale = width / deck.width;
+  const background = slide.background ?? deck.theme.background;
+  const footerColor = parseInt(background.slice(1, 3), 16) * 0.299
+    + parseInt(background.slice(3, 5), 16) * 0.587
+    + parseInt(background.slice(5, 7), 16) * 0.114 < 108 ? "#BBC9D9" : "#655C64";
   useEffect(() => parent.current ? measure(parent.current, setFit) : undefined, []);
 
   function start(event: PointerEvent<HTMLDivElement>, item: SlideElement, kind: Gesture["kind"]) {
@@ -234,7 +245,7 @@ export function SlideCanvas({
   return <div ref={parent} className={cn("ppt-stage-width", editable && "ppt-stage-editable")}>
     <div className="ppt-stage" aria-label={editable ? `Slide ${slideNumber} canvas` : undefined} style={{
       width: width || "100%", height: width ? scale * deck.height : undefined, aspectRatio: deck.width / deck.height,
-      background: slide.background ?? deck.theme.background,
+      background,
     }} onPointerDown={(event) => { if (event.target === event.currentTarget) onSelect?.("", false); }}
     onDragOver={(event) => { if (onDropFiles && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
     onDrop={(event) => { if (onDropFiles) { event.preventDefault(); onDropFiles(Array.from(event.dataTransfer.files)); } }}>
@@ -244,7 +255,7 @@ export function SlideCanvas({
         const text = directText(item);
         const itemStyle: CSSProperties = {
           left: bounds.x * scale, top: bounds.y * scale, width: bounds.width * scale, height: bounds.height * scale,
-          transform: `rotate(${bounds.rotation}deg)`, color: item.style.color, background: item.style.fill ?? undefined,
+          transform: `rotate(${bounds.rotation}deg)`, color: item.style.color, background: item.type === "diagram" ? undefined : item.style.fill ?? undefined,
           fontFamily: item.style.font, fontSize: item.style.size * scale / 72, fontWeight: item.style.bold ? 700 : 400,
           fontStyle: item.style.italic ? "italic" : undefined, textDecoration: item.style.underline ? "underline" : undefined,
           textAlign: item.style.align, lineHeight: 1.16,
@@ -280,14 +291,14 @@ export function SlideCanvas({
               if (event.key === "Escape") { event.currentTarget.value = text; event.currentTarget.blur(); }
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) event.currentTarget.blur();
             }} /> : <div className="ppt-object-content">
-            <SlideObjectView item={item} urls={urls} accent={deck.theme.accent} generatingImage={generatingImage} />
+            <SlideObjectView item={item} bounds={bounds} scale={scale} urls={urls} accent={deck.theme.accent} generatingImage={generatingImage} />
           </div>}
           {active && selected.length === 1 && !item.locked && editing !== item.id && <div role="presentation"
             data-testid="resize-object" className="ppt-resize-handle" onPointerDown={(event) => start(event, item, "resize")} />}
         </div>;
       })}
-      {deck.theme.slide_numbers && <span className="ppt-slide-number" aria-hidden="true" style={{ fontSize: Math.max(4, scale / 8) }}>{slideNumber}</span>}
-      {slide.citations.length > 0 && <span className="ppt-slide-credit" style={{ fontSize: scale / 10 }}>{slide.citations.map((citation) => {
+      {deck.theme.slide_numbers && <span className="ppt-slide-number" aria-hidden="true" style={{ fontSize: Math.max(4, scale / 8), color: footerColor }}>{slideNumber}</span>}
+      {slide.citations.length > 0 && <span className="ppt-slide-credit" style={{ fontSize: scale / 10, color: footerColor }}>{slide.citations.map((citation) => {
         const source = deck.sources.find(({ id }) => id === citation.source_id);
         return [source?.title, citation.location].filter(Boolean).join(", ");
       }).join(" · ")}</span>}

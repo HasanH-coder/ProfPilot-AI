@@ -4,6 +4,7 @@ import asyncio
 import logging
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import Field
@@ -13,12 +14,13 @@ from app.core.errors import AppError, ConflictError, InvalidInputError, RateLimi
 from app.db.supabase import Database
 from app.powerpoint.ai import generate_image, plan_lecture, write_batch
 from app.powerpoint.assets import BUCKET, asset_path, export_images, read_asset
-from app.powerpoint.context import load_context
+from app.powerpoint.context import Context, load_context
+from app.powerpoint.illustrated import MAX_ILLUSTRATIONS, has_image, image_prompt, paired_title, pairs, polish_slide
 from app.powerpoint.imports import infer_style
 from app.powerpoint.layouts import GenerationRequest, Outline, layout_slide
 from app.powerpoint.quality import review_quality
 from app.powerpoint.render import MIME
-from app.powerpoint.schema import Slide, Source, Theme
+from app.powerpoint.schema import DeckSpec, Slide, Source, Spec, Theme
 from app.powerpoint.store import JOBS, dump, get_deck, get_preferences, get_row, owned, save_deck
 from app.powerpoint.validation import inspect_deck
 
@@ -33,8 +35,23 @@ class JobRequest(GenerationRequest):
     style_asset_id: UUID | None = None
 
 
+class PolishRequest(Spec):
+    kind: Literal["polish"]
+    revision: int = Field(ge=0)
+    image_instructions: str = Field(default="", max_length=1000)
+
+
+def illustration_plan(deck: DeckSpec) -> dict:
+    eligible = pairs(deck.slides)[:MAX_ILLUSTRATIONS]
+    return {
+        "revision": deck.revision,
+        "pairs": len(eligible),
+        "images": sum(not has_image(deck.slides[first]) for first, _ in eligible),
+    }
+
+
 def cache_key(presentation_id, revision) -> str:
-    return f"exports/{presentation_id}/{revision}.pptx"
+    return f"exports/{presentation_id}/v2-{revision}.pptx"
 
 
 def public_job(job: dict) -> dict:
@@ -61,10 +78,24 @@ class PresentationJobs:
         self.tasks: dict[str, asyncio.Task] = {}
         self.slots = asyncio.Semaphore(settings.ppt_workers)
 
-    async def start(self, db: Database, ai, presentation_id: UUID, request: JobRequest) -> dict:
+    async def start(self, db: Database, ai, presentation_id: UUID, request: JobRequest | PolishRequest) -> dict:
         deck = await get_deck(db, presentation_id)
-        if request.slide_count > settings.ppt_max_slides:
-            raise InvalidInputError(f"This server supports up to {settings.ppt_max_slides} slides per presentation.")
+        if isinstance(request, PolishRequest):
+            if request.revision != deck.revision:
+                raise ConflictError("The presentation changed. Review the illustration plan again.")
+            plan = illustration_plan(deck)
+            if not plan["pairs"]:
+                raise InvalidInputError("This presentation has no definition and diagram slide pairs to illustrate.")
+            needs_ai = needs_images = plan["images"] > 0
+        else:
+            if request.slide_count > settings.ppt_max_slides:
+                raise InvalidInputError(f"This server supports up to {settings.ppt_max_slides} slides per presentation.")
+            if request.paired_visuals and (request.slide_count % 2 or request.slide_count > MAX_ILLUSTRATIONS * 2):
+                raise InvalidInputError(f"An illustrated lecture needs an even slide count from 2 to {MAX_ILLUSTRATIONS * 2}.")
+            needs_ai = True
+            needs_images = request.paired_visuals
+        if needs_images and not settings.ppt_enable_image_generation:
+            raise InvalidInputError("AI image generation is disabled on this server.")
         prior = await db.select(
             JOBS,
             filters=[*owned(db, presentation_id, key="presentation_id"), ("status", "in", ACTIVE)],
@@ -84,7 +115,7 @@ class PresentationJobs:
         if len(self.tasks) >= settings.ppt_queue_size:
             raise RateLimitedError("The PowerPoint generation queue is full. Try again shortly.")
         # Resolve missing provider credentials before scheduling; validate model access on the first request.
-        if not settings.is_openai_configured and getattr(ai, "_client", False) is None:
+        if needs_ai and not settings.is_openai_configured and getattr(ai, "_client", False) is None:
             raise AppError("PowerPoint AI needs an OpenAI API key on the server.", code="ai_not_configured")
         row = (
             await db.insert(
@@ -179,63 +210,27 @@ class PresentationJobs:
                     raise ConflictError(
                         "The presentation was edited while generation was running. Start a new generation to replace it."
                     )
-                request = JobRequest.model_validate(row["request"])
                 checkpoint = row["checkpoint"]
-                context = await load_context(db, request.asset_ids, request.course_sources, deck.course_id)
-                deck.sources = context.sources
-                profile = await get_preferences(db)
-                if not request.personalize:
-                    profile.enabled = False
-                    if not request.style:
-                        deck.theme = Theme()
-                elif profile.enabled and not request.style:
-                    deck.theme = profile.theme
-                if request.style_asset_id:
-                    asset, data = await read_asset(db, request.style_asset_id, "style")
-                    inferred = await asyncio.to_thread(infer_style, data)
-                    deck.theme = Theme.model_validate(inferred["theme"])
-                    context.sources.append(Source(id=asset["id"], kind="style", title=asset["name"]))
-                if not checkpoint.get("outline"):
-                    await update(stage="Planning the lecture", progress=12)
-                    outline = await plan_lecture(db, ai, deck, request, profile, context)
-                    checkpoint["outline"] = dump(outline)
-                    await update(checkpoint=checkpoint, progress=22)
+                if row["request"].get("kind") == "polish":
+                    request = PolishRequest.model_validate(row["request"])
+                    context = Context()
+                    warnings = []
+                    quality_check = False
                 else:
-                    outline = Outline.model_validate(checkpoint["outline"])
-                if request.review_outline and not checkpoint.get("outline_approved"):
-                    await update(status="awaiting_outline", stage="Ready for outline review", progress=22, lease=None)
-                    return
-                slides = [Slide.model_validate(spec) for spec in checkpoint.get("slides", [])]
-                warnings = list(dict.fromkeys([*context.warnings, *checkpoint.get("warnings", [])]))
-                generated_images = checkpoint.get("generated_images", 0)
-                for offset in range(len(slides), len(outline.items), settings.ppt_batch_size):
-                    group = outline.items[offset : offset + settings.ppt_batch_size]
-                    await update(
-                        stage=f"Writing slides {offset + 1}–{offset + len(group)}",
-                        progress=22 + offset * 58 // len(outline.items),
-                    )
-                    batch = await write_batch(db, ai, deck, request, profile, context, outline, group, offset)
-                    for draft in batch.slides:
-                        image_id = draft.image_asset or None
-                        if draft.image_prompt and not image_id and request.allow_images and generated_images < 2:
-                            generated_images += 1
-                            await update(stage=f"Creating an image for slide {len(slides) + 1}")
-                            try:
-                                image_id = (await generate_image(db, ai, draft.image_prompt))["id"]
-                            except AppError as error:
-                                warnings.append(f"Slide {len(slides) + 1} image: {error.message}")
-                        slides.append(layout_slide(deck, draft, image_id=image_id))
-                    checkpoint.update(
-                        slides=[dump(slide) for slide in slides], warnings=warnings, generated_images=generated_images
-                    )
-                    await update(checkpoint=checkpoint, progress=22 + len(slides) * 58 // len(outline.items))
-                deck.slides = slides
-                deck = type(deck).model_validate(dump(deck))
+                    request = JobRequest.model_validate(row["request"])
+                    result = await self._draft(db, ai, deck, request, checkpoint, update)
+                    if result is None:
+                        return
+                    context, warnings = result
+                    quality_check = request.quality_check
+                if isinstance(request, PolishRequest) or request.paired_visuals:
+                    warnings.extend(await self._illustrate(db, ai, deck, request.image_instructions, checkpoint, update))
+                deck = DeckSpec.model_validate(dump(deck))
                 await update(stage="Rendering the PowerPoint", progress=85)
                 images = await export_images(db, deck.images())
-                if request.quality_check:
+                if quality_check:
                     await update(stage="Checking slide quality", progress=90)
-                deck, qa_warnings, actual = await review_quality(db, ai, deck, images, context, enabled=request.quality_check)
+                deck, qa_warnings, actual = await review_quality(db, ai, deck, images, context, enabled=quality_check)
                 warnings.extend(qa_warnings)
                 warnings.extend(f"Slide {issue['slide']}: {issue['message']}" for issue in inspect_deck(deck))
                 await update(stage="Saving the presentation", progress=98, warnings=list(dict.fromkeys(warnings))[:200])
@@ -263,6 +258,99 @@ class PresentationJobs:
                     logger.error("PowerPoint job %s failed: %s", row_id, type(error).__name__)
                 with suppress(AppError, asyncio.CancelledError):
                     await update(status="failed", stage="Generation failed", error=message, lease=None)
+
+    async def _draft(self, db, ai, deck, request, checkpoint, update):
+        context = await load_context(db, request.asset_ids, request.course_sources, deck.course_id)
+        deck.sources = context.sources
+        profile = await get_preferences(db)
+        if not request.personalize:
+            profile.enabled = False
+            if not request.style:
+                deck.theme = Theme()
+        elif profile.enabled and not request.style:
+            deck.theme = profile.theme
+        if request.style_asset_id:
+            asset, data = await read_asset(db, request.style_asset_id, "style")
+            inferred = await asyncio.to_thread(infer_style, data)
+            deck.theme = Theme.model_validate(inferred["theme"])
+            context.sources.append(Source(id=asset["id"], kind="style", title=asset["name"]))
+        if not checkpoint.get("outline"):
+            await update(stage="Planning the lecture", progress=12)
+            outline = await plan_lecture(db, ai, deck, request, profile, context)
+            checkpoint["outline"] = dump(outline)
+            await update(checkpoint=checkpoint, progress=22)
+        else:
+            outline = Outline.model_validate(checkpoint["outline"])
+        if request.review_outline and not checkpoint.get("outline_approved"):
+            await update(status="awaiting_outline", stage="Ready for outline review", progress=22, lease=None)
+            return
+        slides = [Slide.model_validate(spec) for spec in checkpoint.get("slides", [])]
+        warnings = list(dict.fromkeys([*context.warnings, *checkpoint.get("warnings", [])]))
+        generated_images = checkpoint.get("generated_images", 0)
+        draft_progress = 34 if request.paired_visuals else 58
+        for offset in range(len(slides), len(outline.items), settings.ppt_batch_size):
+            group = outline.items[offset : offset + settings.ppt_batch_size]
+            await update(
+                stage=f"Writing slides {offset + 1}–{offset + len(group)}",
+                progress=22 + offset * draft_progress // len(outline.items),
+            )
+            batch = await write_batch(db, ai, deck, request, profile, context, outline, group, offset)
+            for draft in batch.slides:
+                image_id = draft.image_asset or None
+                if draft.image_prompt and not image_id and request.allow_images and generated_images < 2:
+                    generated_images += 1
+                    await update(stage=f"Creating an image for slide {len(slides) + 1}")
+                    try:
+                        image_id = (await generate_image(db, ai, draft.image_prompt))["id"]
+                    except AppError as error:
+                        warnings.append(f"Slide {len(slides) + 1} image: {error.message}")
+                if request.paired_visuals:
+                    index = len(slides)
+                    title = paired_title(outline.items[index - index % 2].title, diagram=bool(index % 2))
+                    draft = draft.model_copy(update={"title": title, "layout": "content"})
+                slides.append(layout_slide(deck, draft, image_id=image_id))
+            checkpoint.update(slides=[dump(slide) for slide in slides], warnings=warnings, generated_images=generated_images)
+            await update(checkpoint=checkpoint, progress=22 + len(slides) * draft_progress // len(outline.items))
+        deck.slides = slides
+        return context, warnings
+
+    async def _illustrate(self, db, ai, deck, direction, checkpoint, update):
+        eligible = pairs(deck.slides)[:MAX_ILLUSTRATIONS]
+        if not eligible:
+            raise InvalidInputError("No complete definition and diagram pairs were available to illustrate.")
+
+        artwork = checkpoint.setdefault("artwork", {})
+        pending = [first for first, _ in eligible if not has_image(deck.slides[first]) and str(first) not in artwork]
+        warnings = list(checkpoint.get("art_warnings", []))
+        total = len(pending) + len(artwork)
+        progress_start = 56 if checkpoint.get("outline") else 12
+
+        async def generate(index):
+            try:
+                asset = await generate_image(db, ai, image_prompt(deck.slides[index], direction), "square", quality="high")
+                return asset["id"], None
+            except AppError as error:
+                return None, f"Slide {index + 1} illustration: {error.message}"
+
+        for offset in range(0, len(pending), 2):
+            batch = pending[offset : offset + 2]
+            await update(
+                stage=f"Creating illustrations · {len(artwork)} of {total} finished",
+                progress=progress_start + (82 - progress_start) * len(artwork) // total,
+            )
+            results = await asyncio.gather(*(generate(index) for index in batch))
+            for index, (asset_id, warning) in zip(batch, results, strict=True):
+                artwork[str(index)] = asset_id
+                if warning:
+                    warnings.append(warning)
+            checkpoint["art_warnings"] = warnings
+            await update(checkpoint=checkpoint)
+
+        for first, second in eligible:
+            asset = artwork.get(str(first))
+            deck.slides[first] = polish_slide(deck, deck.slides[first], diagram=False, asset_id=UUID(asset) if asset else None)
+            deck.slides[second] = polish_slide(deck, deck.slides[second], diagram=True)
+        return warnings
 
 
 presentation_jobs = PresentationJobs()

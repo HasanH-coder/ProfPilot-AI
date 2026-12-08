@@ -17,6 +17,7 @@ from app.core.errors import AIServiceError, AITimeoutError, AppError, InvalidInp
 from app.db.supabase import Database
 from app.powerpoint.assets import create_asset, read_asset
 from app.powerpoint.context import Context
+from app.powerpoint.illustrated import subject
 from app.powerpoint.layouts import Batch, GenerationRequest, Outline, OutlineItem, SlideDraft, layout_slide
 from app.powerpoint.live import Progress, SlidePreview
 from app.powerpoint.schema import Body, Code, DeckSpec, Equation, Image, Preferences, Shape, Slide, Spec, Text
@@ -135,6 +136,7 @@ async def generate_image(
     shape: Literal["landscape", "portrait", "square"] = "landscape",
     *,
     on_preview: Callable[[str], Awaitable[None]] | None = None,
+    quality: Literal["medium", "high"] = "medium",
 ) -> dict:
     if not settings.ppt_enable_image_generation:
         raise AppError("AI image generation is disabled on this server.", code="image_generation_disabled")
@@ -148,7 +150,9 @@ async def generate_image(
     try:
         async with asyncio.timeout(200):
             preview_options = {"on_preview": on_preview} if on_preview else {}
-            data, tokens = await ai.presentation_image(model=model, prompt=prompt, size=sizes[shape], **preview_options)
+            data, tokens = await ai.presentation_image(
+                model=model, prompt=prompt, size=sizes[shape], quality=quality, **preview_options
+            )
         metrics.update(tokens, images=1)
         success = True  # Account for the provider charge even if storage subsequently fails.
         return await create_asset(db, "AI-generated image.png", "image", data, {"generated": True, "model": model})
@@ -192,7 +196,7 @@ def profile_text(profile: Preferences) -> str:
     return json.dumps(dump(profile), ensure_ascii=False) if profile.enabled else "Use standard academic conventions."
 
 
-def check_outline(outline: Outline, count: int) -> list[str]:
+def check_outline(outline: Outline, count: int, *, paired: bool = False) -> list[str]:
     titles = [item.title.strip().casefold() for item in outline.items]
     issues = []
     if len(titles) != count:
@@ -201,12 +205,23 @@ def check_outline(outline: Outline, count: int) -> list[str]:
         issues.append("Each planned slide needs a unique, nonempty title.")
     if not outline.objectives or len(outline.objectives) > 12:
         issues.append("Provide between one and twelve learning objectives.")
+    if paired and len(titles) == count:
+        subjects = [subject(item.title).casefold() for item in outline.items]
+        if subjects[::2] != subjects[1::2] or len(set(subjects[::2])) != count // 2:
+            issues.append("Each definition and diagram pair must share a distinct topic name.")
     return issues
 
 
 async def plan_lecture(
     db: Database, ai: TextProvider, deck: DeckSpec, request: GenerationRequest, profile: Preferences, context: Context
 ) -> Outline:
+    instructions = f"Plan exactly {request.slide_count} slides with objectives, progressive topics and varied layouts."
+    if request.paired_visuals:
+        instructions += (
+            " Plan each topic as two consecutive slides, with the same short topic name in both titles, followed by "
+            " ' — Definition and example' and ' — Where and how it happens', respectively. "
+            "Reserve every slot for a topic pair. Use the source order when the professor requests it."
+        )
     return await ask(
         db,
         ai,
@@ -214,9 +229,9 @@ async def plan_lecture(
         schema=Outline,
         input=f"Course: {deck.course}\nRequirements: {request.model_dump_json()}\nProfessor profile: {profile_text(profile)}\n"
         f"Source data: {context.prompt(request.topic)}",
-        instructions=f"Plan exactly {request.slide_count} slides with objectives, progressive topics and varied layouts.",
+        instructions=instructions,
         max_output_tokens=8500,
-        validate=lambda value: check_outline(value, request.slide_count),
+        validate=lambda value: check_outline(value, request.slide_count, paired=request.paired_visuals),
     )
 
 
@@ -262,7 +277,7 @@ async def write_batch(
     offset: int,
 ) -> Batch:
     query = request.topic + " " + " ".join(item.title + " " + item.objective for item in items)
-    use_images = request.allow_images and settings.ppt_enable_image_generation
+    use_images = request.allow_images and not request.paired_visuals and settings.ppt_enable_image_generation
     payload = (
         f"Course: {deck.course}\nProfessor profile: {profile_text(profile)}\nRequirements: {request.model_dump_json()}\n"
         f"Lecture progression: {json.dumps([item.title for item in outline.items])}\n"
@@ -270,17 +285,42 @@ async def write_batch(
         f"AI image generation authorized: {use_images}\nSource data: {context.prompt(query)}"
     )
     images = await source_images(db, context)
+    instructions = DRAFT_RULES
+    if request.paired_visuals:
+        instructions += (
+            " Use the absolute slide number. Odd slides need a definition, a concrete fictional example, and its "
+            "impact in at most four brief points. Leave their visual fields empty. The layout adds one editorial "
+            "illustration per definition. Even slides need a meaningful conceptual diagram with concise node and "
+            "edge labels and at most two short takeaways in points. Use up to six nodes in a compact grid. "
+            "Prefix the specific component or boundary where the issue occurs with 'Affected:' to highlight it. "
+            "Leave the other visual fields empty. For security topics, describe the concept and where it occurs "
+            "using fictional components and observable effects. Omit attack procedures, payloads, or exploit code."
+        )
+
+    def validate(batch):
+        problems = check_drafts(batch.slides, len(items), deck, context, use_images, query)
+        if request.paired_visuals:
+            for number, draft in enumerate(batch.slides, offset + 1):
+                has_diagram = bool(draft.nodes)
+                if number % 2 == 0 and (not has_diagram or len(draft.nodes) > 6 or len(draft.points) > 2):
+                    problems.append(f"Slide {number} needs a diagram with up to six nodes and up to two takeaways.")
+                if number % 2 == 1 and (has_diagram or not 1 <= len(draft.points) <= 4):
+                    problems.append(f"Slide {number} needs one to four definition points.")
+                if any((draft.secondary, draft.code, draft.latex, draft.table, draft.series, draft.image_asset)):
+                    problems.append(f"Slide {number} must leave its extra visual fields empty.")
+        return problems
+
     return await ask(
         db,
         ai,
         operation="full_generation",
         schema=Batch,
         input=image_message(payload, images),
-        instructions=DRAFT_RULES,
+        instructions=instructions,
         vision=bool(images),
         max_output_tokens=12000,
         cache_key=f"ppt-{deck.id}",
-        validate=lambda batch: check_drafts(batch.slides, len(items), deck, context, use_images, query),
+        validate=validate,
     )
 
 

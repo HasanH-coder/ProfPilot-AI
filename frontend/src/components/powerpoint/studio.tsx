@@ -7,7 +7,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/api/client";
 import { deckPath, download, ppt, presentations, previewBlob, studioPath, upload } from "@/lib/powerpoint/api";
@@ -26,6 +27,8 @@ import { Busy, Field, optionsDefaults, Problem } from "./shared";
 import { EditorToolbar } from "./toolbar";
 import "katex/dist/katex.min.css";
 import "./powerpoint.css";
+
+type IllustrationPlan = { revision: number; pairs: number; images: number };
 
 export function PresentationStudio({ id, guided = false }: { id: string; guided?: boolean }) {
   const [initial, setInitial] = useState<Deck>();
@@ -76,6 +79,7 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
   const [assetMode, setAssetMode] = useState<"insert" | "replace" | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const [history, setHistory] = useState<Revision[] | null>(null);
+  const [illustration, setIllustration] = useState<IllustrationPlan | null>(null);
   const [issues, setIssues] = useState<Issue[] | null>(null);
   const [rating, setRating] = useState(false);
   const [error, setError] = useState("");
@@ -226,8 +230,22 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
   function loadGenerated() {
     void run("Loading generated slides", async () => {
       const next = await ppt<Deck>(path);
-      editor.useServer(next);
-      selectSlide(next.slides[0]?.id ?? "");
+      editor.useServer(next, deck.slides.length > 0);
+      selectSlide(next.slides.find(({ id }) => id === activeId)?.id ?? next.slides[0]?.id ?? "");
+    });
+  }
+  function planIllustrations() {
+    void run("Finding definition and diagram slides", async () => {
+      await editor.saveAll();
+      setIllustration(await ppt<IllustrationPlan>(path + "/illustration-plan"));
+    });
+  }
+  function applyIllustrations(plan: IllustrationPlan, direction: string) {
+    setIllustration(null);
+    void run("Starting illustration job", async () => {
+      setJob(await ppt<Job>(path + "/jobs", { method: "POST", freshSession: true, body: {
+        kind: "polish", revision: plan.revision, image_instructions: direction,
+      } }));
     });
   }
   function openPdf() {
@@ -296,6 +314,8 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
           onClick={() => setFocus(!focus)}>{focus ? <Minimize2 /> : <Maximize2 />}</Button>
         <Button size="icon-sm" variant="outline" title="Revision history" aria-label="Revision history" disabled={readOnly} onClick={() =>
           void run("Loading revision history", async () => { await editor.saveAll(); setHistory(await ppt<Revision[]>(path + "/revisions")); })}><History /></Button>
+        {options.image_generation && deck.slides.length >= 2 && <Button variant="outline" disabled={readOnly}
+          onClick={planIllustrations}><Sparkles />Illustrate lecture</Button>}
         <Button variant="outline" disabled={!current || Boolean(busy)} onClick={() => setPreview(Math.max(0, index))}><Eye />Preview</Button>
         <Button disabled={!current || readOnly} onClick={exportDeck}><Download />Export PowerPoint</Button>
       </div>
@@ -400,6 +420,30 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
 
     {assetMode && <ImageDialog options={options} replacing={assetMode === "replace"} onClose={() => setAssetMode(null)} onInsert={insertImages} />}
     {previewSlide && <DeckPreview deck={deck} index={preview ?? 0} onIndex={setPreview} onClose={() => setPreview(null)} />}
+    {illustration && <Dialog open onOpenChange={(open) => !open && setIllustration(null)}>
+      <DialogContent className="ppt-dialog sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Illustrate lecture</DialogTitle>
+          <DialogDescription>{illustration.pairs
+            ? `Update ${illustration.pairs} definition and diagram pairs using the illustrated layout. You can restore the current version from Revision history.`
+            : "This deck needs adjacent slides for the same topic with “Definition and example” and “Where and how it happens” in their titles. The second slide needs an editable diagram."}</DialogDescription>
+        </DialogHeader>
+        {illustration.pairs > 0 && <form className="space-y-4" onSubmit={(event) => {
+          event.preventDefault();
+          applyIllustrations(illustration, String(new FormData(event.currentTarget).get("direction") ?? "").trim());
+        }}>
+          {illustration.images > 0 && <>
+            <p className="text-sm">{illustration.images} high-quality AI {illustration.images === 1 ? "image" : "images"} will be requested.</p>
+            <Field label="Visual direction (optional)">
+              <Input name="direction" maxLength={1000} placeholder="e.g. Cinematic 3D illustrations in navy and teal" />
+            </Field>
+          </>}
+          <div className="flex justify-end">
+            <Button type="submit">{illustration.images ? "Generate illustrations" : "Apply illustrated layout"}</Button>
+          </div>
+        </form>}
+      </DialogContent>
+    </Dialog>}
     {history && <Dialog open onOpenChange={(open) => !open && setHistory(null)}>
       <DialogContent className="ppt-dialog sm:max-w-lg"><DialogHeader><DialogTitle>Revision history</DialogTitle></DialogHeader>
         <Problem message={error} />

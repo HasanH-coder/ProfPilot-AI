@@ -139,6 +139,7 @@ class OpenAIService:
         model: str,
         prompt: str,
         size: str,
+        quality: Literal["medium", "high"] = "medium",
         on_preview: Callable[[str], Awaitable[None]] | None = None,
     ) -> tuple[bytes, dict[str, int]]:
         """Generate one image using the same server credentials and provider controls."""
@@ -147,7 +148,7 @@ class OpenAIService:
             client = self.client.with_options(timeout=150, max_retries=1)
 
             async def generate():
-                return await client.images.generate(model=model, prompt=prompt, n=1, size=size, quality="medium")
+                return await client.images.generate(model=model, prompt=prompt, n=1, size=size, quality=quality)
 
             data = usage = None
             if on_preview:
@@ -158,7 +159,7 @@ class OpenAIService:
                             prompt=prompt,
                             n=1,
                             size=size,
-                            quality="medium",
+                            quality=quality,
                             stream=True,
                             partial_images=2,
                         )

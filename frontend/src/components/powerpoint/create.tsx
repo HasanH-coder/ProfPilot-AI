@@ -22,6 +22,7 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
   const [materials, setMaterials] = useState<File[]>([]);
   const [styleReference, setStyleReference] = useState<File>();
   const [busy, setBusy] = useState("");
+  const [visuals, setVisuals] = useState("standard");
   const [error, setError] = useState("");
   const [created, setCreated] = useState<Deck | null>(null);
   const full = mode === "generate";
@@ -43,7 +44,13 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
     const checked = (key: string) => data.has(key);
     const selected = options.courses.find((item) => item.id === course);
     const template = full && !checked("personalize") && value("template") === "profile" ? "academic" : value("template");
+    const slides = Number(value("slides"));
+    const paired = full && visuals === "paired";
     setError("");
+    if (paired && (slides % 2 || slides > 32)) {
+      setError("An illustrated lecture needs an even slide count from 2 to 32.");
+      return;
+    }
     try {
       const assetIds: string[] = [];
       if (full && materials.length) {
@@ -66,10 +73,10 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
       } });
       setCreated(deck);
       const job = full ? await ppt<Job>(deckPath(deck.id) + "/jobs", { method: "POST", freshSession: true, body: {
-        topic: value("topic") || value("title"), slide_count: Number(value("slides")), duration: Number(value("duration")),
+        topic: value("topic") || value("title"), slide_count: slides, duration: Number(value("duration")),
         level: value("level"), objectives: value("objectives"), instructions: value("instructions"), notes: value("notes"),
         style: value("style") || (template === "profile" ? "" : template),
-        allow_images: checked("allow_images"), image_instructions: value("image_instructions"),
+        allow_images: visuals === "selective", paired_visuals: paired, image_instructions: value("image_instructions"),
         review_outline: checked("review"), personalize: checked("personalize"), quality_check: checked("quality"),
         course_sources: data.getAll("source"), asset_ids: assetIds, style_asset_id: styleAssetId,
       } }) : undefined;
@@ -104,7 +111,7 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
               <option>Undergraduate</option><option>Introductory</option><option>Advanced undergraduate</option><option>Graduate</option>
             </select></Field>
             <Field label="Slide count"><Input type="number" name="slides" defaultValue={Math.min(12, options.max_slides)}
-              min={1} max={options.max_slides} required /></Field>
+              min={visuals === "paired" ? 2 : 1} max={visuals === "paired" ? Math.min(32, options.max_slides) : options.max_slides} required /></Field>
             <Field label="Lecture duration (minutes)"><Input type="number" name="duration" defaultValue={50} min={5} max={480} required /></Field>
           </div>
           <Field label="Learning objectives"><Textarea name="objectives" maxLength={6000} placeholder="What should students be able to do after the lecture?" /></Field>
@@ -131,10 +138,19 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
             <label className="ppt-check"><input name="review" type="checkbox" />Review outline first</label>
             <label className="ppt-check"><input name="personalize" type="checkbox" defaultChecked />Apply my teaching preferences</label>
             <label className="ppt-check"><input name="quality" type="checkbox" defaultChecked />Run quality review</label>
-            {options.image_generation && <label className="ppt-check"><input name="allow_images" type="checkbox" />Allow up to two AI images</label>}
           </div>
-          {options.image_generation && <Field label="Image generation instructions"><Input name="image_instructions" maxLength={1000}
-            placeholder="e.g. Only illustrate the opening slide" /></Field>}
+          {options.image_generation && <Field label="Lecture visuals" help={visuals === "paired"
+            ? "Two slides per topic. One high-quality AI illustration and one editable diagram. Supports up to 32 slides."
+            : undefined}>
+            <select value={visuals} onChange={(event) => setVisuals(event.target.value)}>
+              <option value="standard">Standard visuals</option>
+              <option value="selective">Up to two AI images</option>
+              <option value="paired">Illustrated lecture</option>
+            </select>
+          </Field>}
+          {options.image_generation && visuals !== "standard" && <Field label="Image generation instructions">
+            <Input name="image_instructions" maxLength={1000} placeholder="e.g. Cinematic lighting and specific, recognizable objects" />
+          </Field>}
         </>}
         <div className="flex flex-wrap items-center justify-between gap-3">
           {busy ? <Busy label={busy} /> : created ? <Button variant="ghost" onClick={() => onCreate(created)}>Open saved draft</Button> : <span />}

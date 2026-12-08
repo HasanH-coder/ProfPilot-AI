@@ -15,10 +15,10 @@ from pptx import Presentation
 from app.core.config import settings
 from app.core.errors import AIServiceError, AITimeoutError
 from app.powerpoint.ai import EditAnswer, TargetChange, ask
-from app.powerpoint.layouts import Batch, Outline, OutlineItem
+from app.powerpoint.layouts import Batch, Outline, OutlineItem, layout_slide
 from app.powerpoint.online import allowed_media
 from app.powerpoint.render import render_powerpoint
-from app.powerpoint.schema import DeckSpec
+from app.powerpoint.schema import DeckSpec, Source
 from app.powerpoint.validation import inspect_deck
 from tests.helpers import auth
 from tests.powerpoint_samples import binary_search_trees, cpu_scheduling, draft, long_fixture, neural_networks
@@ -570,3 +570,169 @@ def test_stream_error_leaves_saved_slide_unchanged(api, ai):
     events = [json.loads(line) for line in response.text.splitlines()]
     assert events[-1] == {"event": "error", "code": "ai_unavailable", "message": "The text provider is unavailable."}
     assert api.get(path, headers=auth()).json() == deck
+
+
+def test_illustrate_saved_pairs_generates_high_quality_images_and_keeps_editable_diagrams(api, ai, monkeypatch):
+    deck = new_deck(api, mode="generate", title="Cloud systems")
+    path = f"{DECKS}/{deck['id']}"
+    model = DeckSpec.model_validate(deck)
+    source_id = uuid4()
+    model.sources = [Source(id=source_id, title="Course lecture", kind="material", locations=["Page 6"])]
+    nodes = [
+        {"id": "client", "label": "Client", "column": 0, "row": 0},
+        {"id": "network", "label": "Affected: Network boundary", "column": 1, "row": 0},
+        {"id": "service", "label": "Cloud service", "column": 2, "row": 0},
+    ]
+    edges = [
+        {"source": "client", "target": "network", "label": "Sends a message"},
+        {"source": "network", "target": "service", "label": "Delivered unchanged"},
+    ]
+    model.slides = [
+        layout_slide(
+            model,
+            draft(
+                "Traffic Eavesdropping — Definition and example.",
+                points=["Unauthorized observation of traffic in transit."],
+                nodes=nodes,
+                edges=edges,
+                notes="Check for understanding.",
+                citations=[{"source_id": str(source_id), "location": "Page 6"}],
+            ),
+        ),
+        layout_slide(
+            model,
+            draft(
+                "Traffic Eavesdropping — Where and how it happens.",
+                points=["The network path is the affected boundary."],
+                nodes=nodes,
+                edges=edges,
+            ),
+        ),
+    ]
+    for index in range(2, 17):
+        model.slides.extend(
+            [
+                layout_slide(
+                    model,
+                    draft(
+                        f"Security topic {index} — Definition and example.",
+                        points=["Illustrative definition."],
+                        nodes=nodes,
+                        edges=edges,
+                    ),
+                ),
+                layout_slide(
+                    model,
+                    draft(
+                        f"Security topic {index} — Where and how it happens.",
+                        points=["Illustrative boundary."],
+                        nodes=nodes,
+                        edges=edges,
+                    ),
+                ),
+            ]
+        )
+    original = api.put(path, json=model.model_dump(mode="json"), headers=auth())
+    assert original.status_code == 200, original.text
+    assert api.get(path + "/illustration-plan", headers=auth("token-b")).status_code == 404
+    assert api.get(path + "/illustration-plan", headers=auth()).json() == {"revision": 1, "pairs": 16, "images": 16}
+    assert api.post(path + "/jobs", json={"kind": "polish", "revision": 0}, headers=auth()).status_code == 409
+
+    requests = []
+
+    async def generate(**kwargs):
+        requests.append(kwargs)
+        return png(), {}
+
+    monkeypatch.setattr(ai, "presentation_image", generate, raising=False)
+    created = api.post(
+        path + "/jobs",
+        json={
+            "kind": "polish",
+            "revision": 1,
+            "image_instructions": "Use a sculptural visual metaphor.",
+        },
+        headers=auth(),
+    )
+    assert created.status_code == 202, created.text
+    job = wait_job(api, created.json()["id"])
+    assert job["status"] == "complete", job
+    assert len(requests) == 16
+    request = requests[0]
+    assert request["quality"] == "high" and request["size"] == "1024x1024"
+    assert "Traffic Eavesdropping" in request["prompt"] and "sculptural visual metaphor" in request["prompt"]
+
+    upgraded = api.get(path, headers=auth()).json()
+    assert len(upgraded["slides"]) == 32
+    assert sum(any(obj["type"] == "image" for obj in slide["elements"]) for slide in upgraded["slides"]) == 16
+    first, second = upgraded["slides"][:2]
+    assert upgraded["revision"] == 2
+    assert first["id"] == str(model.slides[0].id)
+    assert first["notes"] == "Check for understanding."
+    assert first["citations"] == [{"source_id": str(source_id), "location": "Page 6"}]
+    assert [obj["type"] for obj in first["elements"]] == ["text", "text", "shape", "text", "image"]
+    assert not any(obj["type"] == "image" for obj in second["elements"])
+    assert api.get(path + "/illustration-plan", headers=auth()).json() == {"revision": 2, "pairs": 16, "images": 0}
+    exported = api.get(path + "/export", headers=auth())
+    assert exported.status_code == 200
+    with ZipFile(io.BytesIO(exported.content)) as pptx:
+        assert b"<p:pic>" in pptx.read("ppt/slides/slide1.xml")
+        flow = pptx.read("ppt/slides/slide2.xml")
+        assert flow.count(b"<p:cxnSp>") == 2
+        assert b"Sends a message" in flow and b"Delivered unchanged" in flow
+        assert b"Affected: Network boundary" in flow
+
+
+def test_generate_paired_lecture_illustrates_only_definition_slides(api, ai, monkeypatch):
+    path = f"{DECKS}/{new_deck(api, mode='generate')['id']}"
+    topics = ["Scheduling", "Fairness"]
+    titles = [
+        title
+        for topic in topics
+        for title in (
+            topic + " — Definition and example",
+            topic + " — Where and how it happens",
+        )
+    ]
+    ai.on(
+        "ppt_plan",
+        lambda _: Outline(
+            objectives=["Understand scheduling"],
+            items=[OutlineItem(title=title, objective="Explain scheduling", layout="content") for title in titles],
+        ),
+    )
+
+    def writer(call):
+        batch = json.loads(re.search(r"with these exact assignments: (\[.*\])", call["input"]).group(1))
+        graph = [{"id": "queue", "label": "Ready queue", "column": 0, "row": 0}]
+        return Batch(
+            slides=[
+                draft(item["title"], points=["Explain the concept."], nodes=graph if item["title"].endswith("happens") else [])
+                for item in batch
+            ]
+        )
+
+    requests = []
+
+    async def generate(**kwargs):
+        requests.append(kwargs)
+        if "Fairness" in kwargs["prompt"]:
+            raise AIServiceError("Temporary image error.")
+        return png(), {}
+
+    ai.on("ppt_full_generation", writer)
+    monkeypatch.setattr(settings, "ppt_batch_size", 3)
+    monkeypatch.setattr(ai, "presentation_image", generate, raising=False)
+    request = {"topic": "Scheduling", "slide_count": 3, "paired_visuals": True, "quality_check": False}
+    assert api.post(path + "/jobs", json=request, headers=auth()).status_code == 422
+    response = api.post(path + "/jobs", json={**request, "slide_count": 4}, headers=auth())
+    assert response.status_code == 202, response.text
+    job = wait_job(api, response.json()["id"])
+    assert job["status"] == "complete", job
+    assert any("Slide 3 illustration: Temporary image error" in warning for warning in job["warnings"])
+    slides = api.get(path, headers=auth()).json()["slides"]
+    assert [slide["title"] for slide in slides] == titles
+    assert [any(obj["type"] == "image" for obj in slide["elements"]) for slide in slides] == [True, False, False, False]
+    assert [any(obj["type"] == "diagram" for obj in slide["elements"]) for slide in slides] == [False, True, False, True]
+    assert len(requests) == 2
+    assert api.get(path + "/illustration-plan", headers=auth()).json() == {"revision": 1, "pairs": 2, "images": 1}
