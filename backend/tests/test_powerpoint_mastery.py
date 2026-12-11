@@ -20,6 +20,7 @@ from app.powerpoint.layouts import (
     content_elements,
     fit_size,
     layout_slide,
+    table_size,
     tint,
 )
 from app.powerpoint.schema import DeckSpec, Shape, Text
@@ -68,6 +69,50 @@ def test_fit_size_shrinks_to_the_box_but_respects_the_floor():
     assert fit_size("Short", 5, 1, 24, 16) == 24
     assert 16 < fit_size("word " * 60, 5, 3, 24, 16) < 24
     assert fit_size("word " * 600, 2, 0.5, 24, 16) == 16
+
+
+def test_tables_shrink_so_no_word_breaks_and_covers_frame_their_visuals():
+    header = ["Round", "Fold 1: 100", "Fold 2: 100", "Fold 3: 100", "Validation accuracy"]
+    # 17 pt broke "Validation" across two lines in a fifth of a 6.1-inch table; a 12 pt bold word fits.
+    assert table_size([header], 6.10, 17) == 12
+    assert table_size([["Model", "Score"]], 6.10, 17) == 17
+    assert table_size([["Pneumonoultramicroscopicsilicovolcanoconiosis"] * 6], 6.10, 17) == 12
+    deck = deck_of(
+        draft("Evaluating models", layout="title", nodes=[{"id": "a", "label": "Data", "row": 0, "column": 0}]),
+        draft("Cross-validation rotates the fold", points=["Each fold validates once."], table=[header, ["1"] * 5]),
+        draft("Compute F1", layout="exercise", points=["TP=40, FP=10, FN=20.", "Compute F1."]),
+    )
+    cover, table_slide, exercise = deck.slides
+    panel = next(obj for obj in cover.elements if isinstance(obj, Shape) and obj.style.fill == "#FFFFFF")
+    diagram = next(obj for obj in cover.elements if type(obj).__name__ == "Diagram")
+    assert panel.allow_overlap and panel.x < diagram.x and panel.x + panel.width > diagram.x + diagram.width
+    assert next(obj for obj in table_slide.elements if type(obj).__name__ == "Table").style.size == 12
+    assert [obj.shape for obj in exercise.elements if isinstance(obj, Shape) and obj.allow_overlap] == ["rect"]
+    assert inspect_deck(deck) == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("count, effort", [(10, "low"), (12, "low"), (20, "medium")])
+async def test_short_decks_plan_faster_and_images_are_planned_when_allowed(monkeypatch, count, effort):
+    from app.powerpoint import ai as module
+    from app.powerpoint.layouts import GenerationRequest
+    from app.powerpoint.schema import Preferences
+
+    calls = []
+
+    async def spy(db, ai_, **kwargs):
+        calls.append(kwargs)
+        return Outline(objectives=[], items=[])
+
+    monkeypatch.setattr(module, "ask", spy)
+    monkeypatch.setattr(settings, "ppt_enable_image_generation", True)
+    for allow in (True, False):
+        request = GenerationRequest(topic="Model evaluation", slide_count=count, allow_images=allow)
+        await module.plan_lecture(None, None, DeckSpec(title="ML"), request, Preferences(), Context())
+    with_images, without = calls
+    assert with_images["effort"] == without["effort"] == effort
+    assert module.PLAN_IMAGES in with_images["instructions"]
+    assert module.PLAN_IMAGES not in without["instructions"]
 
 
 def test_outline_rules_are_strict_first_and_hard_on_repair():

@@ -1,6 +1,6 @@
 # PowerPoint agent upgrade: handover
 
-Updated 8 Dec 2026, after the first round of work finished. Use this to continue the work elsewhere, for example in another Claude Code account.
+Updated 11 Dec 2026, after the second round (visual review and fixes). Use this to continue the work elsewhere, for example in another Claude Code account.
 
 ## Where the work is
 
@@ -53,13 +53,37 @@ Both decks: 10 slides from *Lecture 5 – Evaluating Machine Learning Models*. D
 
 The two `.pptx` files are only on the original computer, in `ProfPilot-AI-slides\output\slide-comparison\`. They're not committed because the lecture is course material.
 
+## Round 2 (11 Dec 2026): visual review and fixes
+
+Both comparison decks were exported slide by slide to PNG through desktop PowerPoint (COM automation) and looked at by eye.
+
+- **Critical, also on `main`: desktop PowerPoint refused to open any deck that has a table.** Table cells were rendered with `valign: "mid"`, which PptxGenJS writes straight through as `anchor="mid"`, a value the Office schema doesn't allow. Text boxes were unaffected because PptxGenJS maps "mid" there. Found by bisecting the package: removing only the tables, or only that attribute, made the file open.
+  - Fix: `valign: "middle"` in `frontend/scripts/render-powerpoint.mjs`.
+  - Test: `test_native_export_objects_equation_notes_and_order` now asserts that every `anchor` value in the rendered slides is valid. It runs in CI, which has the renderer.
+- **Words broke mid-word** in diagram boxes ("Reserv / e test") and table headers ("Validatio / n"). Box label sizes also varied within one diagram.
+  - Diagrams (`frontend/src/lib/powerpoint/diagram.mjs`): every box in a diagram shares one size, picked so each word stays whole. Bold letters are estimated 10% wider.
+  - Tables (`table_size` in `layouts.py`): size the text so the longest word fits its column, with a 12 pt minimum.
+- **Cover slides:** a diagram on the accent background was unreadable (dark labels and arrows on dark red). It now sits on a white panel.
+- **Diagram markers:** a numbered caption marker overlapped another edge's caption. It now slides along its connector to a free spot.
+- **Exercise panel:** changed from a large rounded bubble to a square-cornered panel.
+- **Speed:** decks of up to 12 slides (`SHORT_DECK`) plan at low reasoning effort. Longer decks keep medium.
+- **Images:** when images are allowed, the planner (`PLAN_IMAGES`) marks one or two slides with "Image: <scene>" in the brief. The writer fills `image_prompt` only for those slides. The job's existing cap of 2 generated images still applies.
+- **New tests:**
+  - `tests/test_powerpoint_mastery.py`: table sizing, the cover panel, the exercise panel, planner effort and the image instructions.
+  - `frontend/tests/diagram-geometry.test.tsx`: uniform whole-word box sizes and markers clear of captions. Both cases fail on the old geometry.
+- **Checks on this machine:**
+  - ruff is clean.
+  - Backend: 701 passed. The 11 failures all export through the Node renderer, whose packages (`pptxgenjs`, `jszip`, `mathjax-full`) aren't installed here. They are the 9 known renderer tests plus 2 job tests that render at the end. They fail the same way without this round's changes.
+  - Frontend: diagram geometry and studio tests 12/12. eslint is clean.
+
+Not fixed, seen in the review: two worked-example slides kept topic titles ("Precision and Recall", "Regression Metrics") instead of the claims the planner is told to write.
+
 ## What's left (next steps)
 
 1. **Run Gamma live once.** So far it's tested only against a fake Gamma client. The user sets `GAMMA_API_KEY` in the backend environment; never write keys into code. The Free plan allows up to 10 cards and 2 jobs at once.
-2. **Look at the decks by eye.** They were checked only by the built-in layout checks. Visual QA (LibreOffice and a vision model) wasn't set up.
-3. **Images:** neither run produced one even though images were allowed, because the writer rarely asks for one. Make the planner ask for an image where a slide benefits from one.
-4. **Speed on short decks:** the medium-effort plan added about 54 s on a 10-slide deck. Consider low effort for short decks.
-5. **Review, then merge:**
+2. **Generate a fresh deck with this branch and look at it** in desktop PowerPoint. Round 2 was checked on the old decks with the table attribute patched, because this machine can't run the renderer. To view a deck: open it in PowerPoint, or export each slide to PNG through COM (`Presentation.Slides(i).Export(path, "PNG")`).
+3. **Topic titles:** consider a repair rule when a title has no verb, or a planner example per layout.
+4. **Review, then merge:**
    - Open a pull request from `feat/slide-mastery` into `main`.
    - Let CI run, including the renderer tests.
    - Merge only after the user agrees.

@@ -386,6 +386,10 @@ async def test_native_export_objects_equation_notes_and_order():
         assert any(name.endswith(".svg") for name in package.namelist())
         assert any(name.startswith("ppt/embeddings/") for name in package.namelist())
         assert b"<p:cxnSp>" in package.read("ppt/slides/slide3.xml")
+        # Desktop PowerPoint refuses a file with any text anchor outside the Office schema, e.g. anchor="mid".
+        slides = [package.read(name) for name in package.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", name)]
+        anchors = {value for xml in slides for value in re.findall(rb'anchor="(\w+)"', xml)}
+        assert anchors and anchors <= {b"t", b"ctr", b"b", b"just", b"dist"}, anchors
     data_structure = Presentation(io.BytesIO(await render_powerpoint(binary_search_trees(), {})))
     assert any("def contains" in shape.text for shape in data_structure.slides[2].shapes if shape.has_text_frame)
     cpu = cpu_scheduling()

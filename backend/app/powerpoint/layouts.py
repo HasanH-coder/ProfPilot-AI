@@ -111,6 +111,19 @@ def fit_size(text: str, width: float, height: float, ceiling: float, floor: floa
     return float(floor)
 
 
+def table_size(rows: list[list[str]], width: float, ceiling: float, floor: float = 12) -> float:
+    """Largest font size (points) at which the longest word of every column fits on one line of its cell.
+
+    Columns share the table width equally. A word wider than its cell breaks mid-word ("Validatio / n"), which
+    reads worse than slightly smaller text. Headers are bold, so the estimate allows wider letters.
+    """
+    columns = max((len(row) for row in rows), default=1)
+    usable = width / columns - 2 * 4 / 72 - 0.04  # Inches: the renderer's 4 pt cell margins and a little slack.
+    longest = max((len(word) for row in rows for cell in row for word in str(cell).split()), default=1)
+    size = math.floor(usable * 72 / (0.6 * longest))
+    return float(max(floor, min(ceiling, size)))
+
+
 def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=None, cards: bool = True) -> Slide:
     """Role-aware deterministic layout. `cards` sets two to four short points as cards. Paired lectures turn it off."""
     theme = deck.theme
@@ -209,7 +222,8 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
                 elements.append(
                     Shape(
                         **bounds(0.62, top - 0.04, width + 0.2, bottom - top + 0.08),
-                        shape="roundRect",
+                        # Square corners: at panel size the default rounded corner turns into a bubble.
+                        shape="rect",
                         allow_overlap=True,
                         style=Style(fill=tint(theme.accent, 0.93), stroke=tint(theme.accent, 0.75)),
                     )
@@ -234,6 +248,17 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
         ]
         if payload
     ]
+    if visual_types and cover:
+        # A diagram, table or chart draws in ink colors, which vanish on the accent cover: give it a light panel.
+        pad = 0.22
+        elements.append(
+            Shape(
+                **bounds(x - pad, content_y - pad, width + 2 * pad, content_h + 2 * pad),
+                shape="rect",
+                allow_overlap=True,
+                style=Style(fill="#FFFFFF", stroke="#FFFFFF"),
+            )
+        )
     if visual_types:
         block_height = (content_h - 0.20 * (len(visual_types) - 1)) / len(visual_types)
         for index, (kind, payload) in enumerate(visual_types):
@@ -256,7 +281,11 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
             elif kind == "equation":
                 obj = Equation(**block, latex=payload, style=body)
             elif kind == "table":
-                obj = Table(**block, rows=payload, style=compact)
+                obj = Table(
+                    **block,
+                    rows=payload,
+                    style=compact.model_copy(update={"size": table_size(payload, block["width"], compact.size)}),
+                )
                 obj.height = min(obj.height, (0.28 + 0.54 * len(obj.rows)) * sy)
             elif kind == "chart":
                 obj = Chart(**block, categories=draft.categories, series=payload, style=compact.model_copy(update={"size": 12}))

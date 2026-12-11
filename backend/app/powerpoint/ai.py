@@ -231,6 +231,18 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
 - Speaker notes (3-6 sentences): what to say, one question to ask the class, and a common misconception to address."""
 
 
+SHORT_DECK = 12  # Slides. Up to this size the plan is written at low reasoning effort.
+
+PLAN_IMAGES = """Pictures are available. Choose one or two slides where a picture teaches better than text: a
+real-world scene, a physical object, an experiment or a visual metaphor for the idea. Start the visual part of
+their brief with "Image:" followed by the scene. Never plan an image for numbers, formulas, code or processes,
+which belong in tables, equations, code or diagrams."""
+
+
+def images_allowed(request: GenerationRequest) -> bool:
+    return request.allow_images and not request.paired_visuals and settings.ppt_enable_image_generation
+
+
 def check_outline(outline: Outline, count: int, *, paired: bool = False, strict: bool = True) -> list[str]:
     titles = [item.title.strip().casefold() for item in outline.items]
     issues = []
@@ -273,6 +285,8 @@ async def plan_lecture(
     instructions = f"Plan exactly {request.slide_count} slides with objectives, progressive topics and varied layouts."
     if not request.paired_visuals:
         instructions += "\n" + PLAN_RULES
+        if images_allowed(request):
+            instructions += "\n" + PLAN_IMAGES
     if request.paired_visuals:
         instructions += (
             " Plan each topic as two consecutive slides, with the same short topic name in both titles, followed by "
@@ -288,7 +302,8 @@ async def plan_lecture(
         f"Source data: {context.prompt(request.topic)}",
         instructions=instructions,
         max_output_tokens=12000,
-        effort="medium",
+        # Deeper planning pays off when a long lecture needs structure; a short deck keeps the faster setting.
+        effort="medium" if request.slide_count > SHORT_DECK else "low",
         validate=lenient(
             lambda value: check_outline(value, request.slide_count, paired=request.paired_visuals),
             lambda value: check_outline(value, request.slide_count, paired=request.paired_visuals, strict=False),
@@ -338,7 +353,7 @@ async def write_batch(
     offset: int,
 ) -> Batch:
     query = request.topic + " " + " ".join(item.title + " " + item.objective for item in items)
-    use_images = request.allow_images and not request.paired_visuals and settings.ppt_enable_image_generation
+    use_images = images_allowed(request)
     plan = [
         {"slide": number, "title": item.title, "message": item.message} if item.message else item.title
         for number, item in enumerate(outline.items, 1)
@@ -356,8 +371,8 @@ async def write_batch(
         instructions += "\n" + WRITER_RULES
         if use_images:
             instructions += (
-                "\nRequest an image_prompt on at most one or two slides where a picture teaches better than text "
-                "(a real-world scene, an object or a metaphor); describe the scene only, with no text in the image."
+                "\nWhen a slide's brief starts its visual with 'Image:', set image_prompt to that scene, described "
+                "concretely with no text in the image; leave image_prompt empty on every other slide."
             )
     if request.paired_visuals:
         instructions += (

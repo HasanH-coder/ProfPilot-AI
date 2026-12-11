@@ -138,7 +138,9 @@ function renderObject(slide, element, assets, theme) {
         text, options: index === 0 ? { bold: true, fill: { color: "F5EDF0" } } : {},
       }))), {
         ...bounds, ...format, margin: 4, border: { color: "C9BEC3", pt: 0.6 }, autoPage: false,
-        rowH: bounds.h / element.rows.length, valign: "mid",
+        // Table cells take PptxGenJS's documented "middle": "mid" is written through as anchor="mid", which
+        // Office rejects, and desktop PowerPoint then refuses to open the whole file.
+        rowH: bounds.h / element.rows.length, valign: "middle",
       });
       break;
     case "chart": {
