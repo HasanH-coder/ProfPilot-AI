@@ -334,25 +334,23 @@ class PresentationJobs:
                 )
             )
             for draft in (draft for batch in batches for draft in batch.slides):
-                quiz = quiz_parts(draft)
-                if (
-                    not request.paired_visuals
-                    and not quiz
-                    and draft.layout == "exercise"
-                    and (sum(bool(OPTION.match(line)) for line in point_lines(draft)) >= 2)
-                ):
-                    raise AIServiceError(f"Slide {written + 1} still has no unambiguous answer after repair. Retry the batch.")
-                if quiz and not request.paired_visuals and len(slides) + len(outline.items) - written >= settings.ppt_max_slides:
-                    raise InvalidInputError("The answer reveals exceed the slide limit. Request fewer planned slides.")
+                # One unclear quick check is not worth losing the lecture: keep the slide without a reveal and say so.
+                quiz = None if request.paired_visuals else quiz_parts(draft)
+                lettered = sum(bool(OPTION.match(line)) for line in point_lines(draft))
+                if not request.paired_visuals and not quiz and draft.layout == "exercise" and lettered >= 2:
+                    warnings.append(
+                        f"Slide {len(slides) + 1}: the options have no clear answer, so no answer slide follows. "
+                        "Mark the right option by hand."
+                    )
+                if quiz and len(slides) + len(outline.items) - written >= settings.ppt_max_slides:
+                    quiz = None
+                    warnings.append(f"Slide {len(slides) + 1}: no answer slide, to stay within {settings.ppt_max_slides} slides.")
                 image_id = draft.image_asset or None
                 if draft.image_prompt and not image_id and request.allow_images and generated_images < 2:
                     generated_images += 1
                     await update(stage=f"Creating an image for slide {len(slides) + 1}")
                     try:
-                        if draft.layout == "title" or (draft.layout == "example" and draft.focus):
-                            image_id = (await generate_image(db, ai, draft.image_prompt, "portrait"))["id"]
-                        else:
-                            image_id = (await generate_image(db, ai, draft.image_prompt))["id"]
+                        image_id = (await generate_image(db, ai, draft.image_prompt))["id"]
                     except AppError as error:
                         warnings.append(f"Slide {len(slides) + 1} image: {error.message}")
                 if request.paired_visuals:

@@ -287,18 +287,19 @@ test("the saved-deck illustration dialog previews the image count before startin
   });
 });
 
-test("duration and topic suggest a slide count until the professor overrides it", async () => {
+test("a count typed in the topic fills the slide count until the professor overrides it", async () => {
   mockApi(fixture());
   const component = await render(<PowerPointDashboard />);
   await component.getByRole("button", { name: "Generate a lecture" }).click();
   const count = page.getByRole("spinbutton", { name: /Slide count/ });
   const duration = page.getByRole("spinbutton", { name: /Lecture duration/ });
-  await expect.element(count).toHaveValue(25);
-  await duration.fill("40");
-  await expect.element(count).toHaveValue(20);
-  await page.getByRole("textbox", { name: /Lecture topic/ }).fill("Pages 8–12, 15 slides");
+  await expect.element(count).toHaveValue(12);
+  await duration.fill("90");
+  await expect.element(count).toHaveValue(12);
+  const topic = page.getByRole("textbox", { name: /Lecture topic/ });
+  await topic.fill("Pages 8–12, 15 slides");
   await expect.element(count).toHaveValue(15);
   await count.fill("11");
-  await duration.fill("60");
+  await topic.fill("Pages 8–12, 20 slides");
   await expect.element(count).toHaveValue(11);
 });

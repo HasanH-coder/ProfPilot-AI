@@ -78,13 +78,16 @@ class Batch(Spec):
     slides: list[SlideDraft]
 
 
+DEFAULT_SLIDES = 12  # Planned slides when neither the form nor the request names a count. Answer reveals add more.
+
+
 def suggested_count(values: dict) -> int:
+    """A count typed in the request ("15 slides") wins; otherwise the default, which keeps cost predictable."""
     if not values.get("paired_visuals", False):
         count = re.search(r"(?<![\d–-])(\d{1,3})[ -]+slides?\b", values.get("topic", ""), re.I)
         if count and 1 <= int(count[1]) <= 100:
             return int(count[1])
-    planned = max(4, (values.get("duration", 50) + 1) // 2)
-    return min(32, planned + planned % 2) if values.get("paired_visuals", False) else min(100, planned)
+    return DEFAULT_SLIDES
 
 
 class GenerationRequest(Spec):
@@ -246,12 +249,6 @@ def layout_slide(
             }
         )
     theme = deck.theme
-    if cards and theme.name == "AUB Academic":
-        from app.powerpoint.lecture import compose
-
-        composed = compose(deck, draft, quiz_parts(draft), reveal, slide_id, image_id)
-        if composed is not None:
-            return composed
     title = draft.title.strip()[:150]
     role = draft.layout
     cover = role in ("title", "section")
@@ -260,8 +257,10 @@ def layout_slide(
     compact = body.model_copy(update={"size": min(17, body.size)})
     points = [point.strip() for point in draft.points if point.strip()]
     secondary = list(draft.secondary)
-    if draft.focus and not quiz_parts(draft) and draft.focus not in "\n".join(points):
-        points.insert(0, draft.focus)
+    focus = draft.focus.strip()
+    if focus and not quiz_parts(draft) and focus not in "\n".join([title, *points]):
+        # The writer states the value inside a point; only a value said nowhere else is added as its own line.
+        points.insert(0, focus)
     if cover:
         # A second point list on a cover is more subtitle, not a figure: set it with the subtitle in light type.
         points += [point.strip() for point in secondary if point.strip()]
@@ -391,6 +390,9 @@ def layout_slide(
             # professors show an answer on the slide after the question.
             question, options, correct = quiz
             gap, y = 0.22, top + 0.05
+            # The reason for the answer shows under the options on the reveal. Both copies keep the line free,
+            # so the options do not move between the question and the answer.
+            end = bottom - (0.55 if draft.explanation.strip() else 0)
             if question:
                 question_h = 0.95 if has_visual else 1.30
                 elements.append(text_box(question, 0.72, y, 11.85, question_h, ceiling=text_size + 2, floor=18, bold=True))
@@ -399,17 +401,20 @@ def layout_slide(
             rows = math.ceil(len(options) / columns)
             if has_visual:
                 # Leave each row of options at least 0.65 in; the table gets its natural height up to that.
-                most = bottom - y - 0.25 - rows * 0.65 - gap * (rows - 1)
+                most = end - y - 0.25 - rows * 0.65 - gap * (rows - 1)
                 if draft.table:
                     columns_in_table = max(len(row) for row in draft.table)
                     quiz_visual_w = min(11.85, 2.4 * columns_in_table)
                     want = table_height(draft.table, quiz_visual_w * sx, compact.size) / sy
+                elif draft.series:
+                    # Students read a value off the chart, so it gets the height and a readable width.
+                    quiz_visual_w, want = 9.0, 3.2
                 else:
                     quiz_visual_w, want = 11.85, 1.9
                 quiz_visual = (y, max(0.8, min(want, most)), quiz_visual_w)
                 y += quiz_visual[1] + 0.25
             first = y + (0.10 if not has_visual and not question else 0)
-            row = min(0.85, (bottom - first - gap * (rows - 1)) / rows)
+            row = min(0.85, (end - first - gap * (rows - 1)) / rows)
             width = (11.85 - gap * (columns - 1)) / columns
             labels = [f"{chr(97 + index)})  {option}" for index, option in enumerate(options)]
             size = min(fit_size(label + "  ✓", width * sx - 0.3, row * sy - 0.1, text_size, 14) for label in labels)
@@ -430,6 +435,10 @@ def layout_slide(
                             stroke=theme.accent if right else tint(theme.ink, 0.75),
                         ),
                     )
+                )
+            if reveal and draft.explanation.strip():
+                elements.append(
+                    text_box(draft.explanation.strip(), 0.72, end + 0.10, 11.85, 0.42, ceiling=18, floor=14, color=theme.accent)
                 )
         elif as_cards:
             # Short point sets read better as cards than as a bullet list.
@@ -594,7 +603,9 @@ def layout_slide(
                     chart="line" if draft.plot == "sigmoid" else draft.plot,
                     categories=draft.categories,
                     series=payload,
-                    style=compact.model_copy(update={"size": 12}),
+                    # The accent stroke turns on the renderer's teaching style: a 0-1 axis for probabilities,
+                    # light gridlines and a legend that names each series.
+                    style=compact.model_copy(update={"size": 12, "stroke": theme.accent}),
                 )
             else:
                 value = "\n".join(payload)[:2200]
