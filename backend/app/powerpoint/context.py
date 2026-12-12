@@ -3,7 +3,9 @@
 import asyncio
 import io
 import json
+import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Literal
 from uuid import UUID
@@ -19,6 +21,44 @@ from app.services.document_parsers import DOCX, PDF, PPTX, TXT, DocumentParseErr
 
 MAX_CONTEXT = 46_000
 
+# Words that say nothing about which page a slide needs. Rarer terms are weighed by BM25's IDF anyway; these are
+# listed because a brief is full of them ("Use the slide's example from the lecture").
+STOPWORDS = frozenset(
+    "an as at be by do if in is it of on or so to we its how "
+    "the and for are but not you all any can had has have was were been being this that these those with from into "
+    "than then them they their there what when which while who whom will would should could each other only also "
+    "very just over under about after before between through during does did doing make made use used using show "
+    "shows slide slides lecture lectures page pages student students example examples".split()
+)
+TOKEN = re.compile(r"[^\W_]+")
+# A brief that names its evidence ("Pages 12–14", "pp. 3-5", "Slide 4") gets those locations first.
+NAMED = re.compile(r"\b(pages?|pp?\.|slides?)\s*(\d{1,3})(?:\s*(?:[-–—]|to)\s*(\d{1,3}))?", re.I)
+LOCATION = re.compile(r"(Page|Slide)s? (\d+)(?:–(\d+))?")
+
+
+def tokens(text: str) -> list[str]:
+    """Words and numbers of two or more characters, so acronyms such as PCA and SVM count."""
+    return [word for word in TOKEN.findall(text.casefold()) if len(word) > 1 and word not in STOPWORDS]
+
+
+def named_locations(text: str) -> list[tuple[str, int, int]]:
+    named = []
+    for kind, start, end in NAMED.findall(text):
+        first, last = int(start), int(end or start)
+        if first <= last:
+            named.append(("slide" if kind.casefold().startswith("slide") else "page", first, last))
+    return named
+
+
+def mentioned(location: str, named: list[tuple[str, int, int]], query: str) -> bool:
+    found = LOCATION.fullmatch(location)
+    if found:
+        kind, first = found[1].casefold(), int(found[2])
+        last = int(found[3] or first)
+        return any(kind == want and first <= stop and start <= last for want, start, stop in named)
+    heading = location.removeprefix("Section: ").casefold()
+    return location.startswith("Section: ") and len(heading) >= 6 and heading in query
+
 
 @dataclass
 class Context:
@@ -26,16 +66,56 @@ class Context:
     excerpts: list[dict] = field(default_factory=list)
     images: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    _index: tuple = field(default=(), init=False, repr=False, compare=False)
 
-    def prompt(self, topic: str = "") -> str:
-        # Select related pages across documents instead of truncating the first source.
-        terms = set(re.findall(r"\w{4,}", topic.casefold()))
-        ranked = sorted(
-            enumerate(self.excerpts),
-            key=lambda match: (-len(terms.intersection(re.findall(r"\w{4,}", match[1]["text"].casefold()))), match[0]),
+    def index(self):
+        """Term counts per excerpt, rebuilt only when the selected excerpts change."""
+        key = tuple((row["source_id"], row["location"], len(row["text"])) for row in self.excerpts)
+        if not self._index or self._index[0] != key:
+            documents = [Counter(tokens(row["text"])) for row in self.excerpts]
+            lengths = [sum(document.values()) for document in documents]
+            frequency = Counter(term for document in documents for term in document)
+            self._index = (key, documents, lengths, frequency)
+        return self._index[1:]
+
+    def ranked(self, topic: str, focus: str = "") -> list[dict]:
+        """Most relevant excerpts first: locations the query names, then Okapi BM25 over the query's terms.
+
+        A slide batch asks with its own titles and briefs as `focus`, as in query-based slide generation (Sun et
+        al., D2S, NAACL 2021), so it gets the pages it needs rather than those sharing the most common words. The
+        lecture-wide `topic` is the same for every batch, so with a focus it only breaks near-ties.
+        Ties keep the source-selection order."""
+        if not self.excerpts:
+            return []
+        documents, lengths, frequency = self.index()
+        query = f"{focus}\n{topic}".casefold()
+        named = named_locations(f"{focus}\n{topic}")
+        count = len(documents)
+        average = sum(lengths) / count or 1
+        k1, b = 1.2, 0.75
+        weighted = [(set(tokens(focus)), 1.0), (set(tokens(topic)), 0.25 if focus.strip() else 1.0)]
+        weights: Counter = Counter()
+        for terms, share in weighted:
+            for term in terms:
+                weights[term] += share * math.log(1 + (count - frequency[term] + 0.5) / (frequency[term] + 0.5))
+
+        def score(index: int) -> float:
+            document, length = documents[index], lengths[index]
+            norm = k1 * (1 - b + b * length / average)
+            return sum(
+                weight * document[term] * (k1 + 1) / (document[term] + norm) for term, weight in weights.items() if document[term]
+            )
+
+        order = sorted(
+            range(count),
+            key=lambda index: (not mentioned(self.excerpts[index]["location"], named, query), -score(index), index),
         )
+        return [self.excerpts[index] for index in order]
+
+    def prompt(self, topic: str = "", focus: str = "") -> str:
+        # Select related pages across documents instead of truncating the first source.
         chosen, remaining = [], MAX_CONTEXT
-        for _, excerpt in ranked:
+        for excerpt in self.ranked(topic, focus):
             cost = len(excerpt["text"]) + 140
             if cost > remaining:
                 continue

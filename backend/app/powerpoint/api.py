@@ -460,7 +460,9 @@ async def continue_job(
         if row["status"] != "awaiting_outline":
             raise ConflictError("This job is not awaiting an outline.")
         request = JobRequest.model_validate(row["request"])
-        problems = check_outline(body, request.slide_count, paired=request.paired_visuals)
+        # The professor's own edits are checked only for what generation needs, not for the planner's style rules:
+        # a professor may well title a slide "Silhouette score".
+        problems = check_outline(body, request.slide_count, paired=request.paired_visuals, strict=False)
         if problems:
             raise InvalidInputError(problems[0])
     return public_job(await presentation_jobs.continue_job(db, ai, row, body))

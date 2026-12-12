@@ -245,7 +245,14 @@ PLAN_RULES = """Plan the lecture the way an expert teacher builds a deck: a narr
 - Titles are short (at most nine words) and say the point ("Accuracy misleads on imbalanced data"), not just a topic
   label ("Accuracy"). The title slide and section dividers are the exception.
 - "brief" tells the slide writer what to show: the example, data, comparison, process or formula to use; the best
-  visual (table, chart, diagram, code, equation, image or plain points); and the source locations to draw on.
+  visual (table, chart, diagram, code, equation, image or plain points); and the source locations to draw on, named
+  exactly as the excerpts label them ("Page 12", "Slides 3–5"). The summary's brief names the opening problem and
+  the answer the lecture reached.
+- Slides are written in parallel batches that see only this plan, so fix what they must agree on here.
+  "notation" lists every symbol and technical term the slides use, written as the sources write them, one
+  "symbol: meaning" each ("k: number of clusters", "μ_j: centroid of cluster j"). "running_example" gives the
+  exact data that the worked example and any check reuse: the values, labels, units and starting state, taken
+  from the sources when they have an example. Leave it empty when no slide works through data.
 - Choose the layout by role: title, section (divider before a major part, only in long decks), content, columns
   (comparison), example (worked example), exercise (students act: a quick check or a short task), summary,
   references (only if requested).
@@ -280,6 +287,8 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
   only, diagrams for processes and relationships, code for algorithms, equations for formulas.
 - The code field holds only real program code in a named programming language. Never draw charts, axes, intervals,
   grids or figures with text characters: use the chart, table or diagram fields, which render natively.
+- Use the plan's notation exactly, with no second symbol for the same quantity. Slides that work through data use
+  the plan's running example with the same values, so each step continues from the previous slide's result.
 - Worked examples show the actual numbers and each step. Exercises pose a concrete task students can do in minutes.
 - A quick check is an exercise slide whose points are the question, then three or four options written "a) ...",
   and whose answer field names the right letter. The other options are plausible misconceptions, and the notes say
@@ -414,10 +423,11 @@ def check_drafts(
     context: Context,
     allow_images: bool,
     query: str,
+    focus: str = "",
 ) -> list[str]:
     if len(drafts) != count:
         return [f"Return exactly {count} slides for this batch."]
-    selected = json.loads(context.prompt(query))["selected_source_excerpts"]
+    selected = json.loads(context.prompt(query, focus))["selected_source_excerpts"]
     locations = {(row["source_id"], row["location"]) for row in selected}
     assets = {asset["id"] for asset in context.images}
     issues = []
@@ -464,7 +474,9 @@ async def write_batch(
     items: list[OutlineItem],
     offset: int,
 ) -> Batch:
-    query = lecture_brief(request) + " " + " ".join(f"{i.title} {i.objective} {i.brief}" for i in items)
+    # Each batch retrieves for its own slides; the lecture-wide request only breaks near-ties.
+    query = lecture_brief(request)
+    focus = " ".join(f"{i.title} {i.objective} {i.brief}" for i in items)
     use_images = images_allowed(request)
     plan = [
         {"slide": number, "title": item.title, "message": item.message} if item.message else item.title
@@ -474,8 +486,10 @@ async def write_batch(
         f"Course: {deck.course}\nProfessor profile: {profile_text(profile)}\nRequirements: {request.model_dump_json()}\n"
         f"Learning objectives: {json.dumps(outline.objectives, ensure_ascii=False)}\n"
         f"Whole lecture plan, for continuity (write only your batch): {json.dumps(plan, ensure_ascii=False)}\n"
-        f"Batch starts at slide {offset + 1}, with these exact assignments: {json.dumps([dump(item) for item in items])}\n"
-        f"AI image generation authorized: {use_images}\nSource data: {context.prompt(query)}"
+        + (f"Notation shared by every slide: {json.dumps(outline.notation, ensure_ascii=False)}\n" if outline.notation else "")
+        + (f"Running example shared by every slide: {outline.running_example}\n" if outline.running_example.strip() else "")
+        + f"Batch starts at slide {offset + 1}, with these exact assignments: {json.dumps([dump(item) for item in items])}\n"
+        f"AI image generation authorized: {use_images}\nSource data: {context.prompt(query, focus)}"
     )
     images = await source_images(db, context)
     instructions = DRAFT_RULES
@@ -503,7 +517,7 @@ async def write_batch(
         return [f"Slide {offset + index} must have a title." for index, d in enumerate(batch.slides, 1) if not d.title.strip()]
 
     def validate(batch):
-        problems = check_drafts(batch.slides, len(items), deck, context, use_images, query)
+        problems = check_drafts(batch.slides, len(items), deck, context, use_images, query, focus)
         if request.paired_visuals:
             for number, draft in enumerate(batch.slides, offset + 1):
                 has_diagram = bool(draft.nodes)
@@ -528,12 +542,14 @@ async def write_batch(
         # Paired lectures depend on their exact structure, so they keep every rule through the repair.
         validate=validate if request.paired_visuals else lenient(validate, hard),
     )
-    return Batch(slides=[sanitize_draft(deck, draft, context, use_images, query) for draft in batch.slides])
+    return Batch(slides=[sanitize_draft(deck, draft, context, use_images, query, focus) for draft in batch.slides])
 
 
-def sanitize_draft(deck: DeckSpec, draft: SlideDraft, context: Context, allow_images: bool, query: str) -> SlideDraft:
+def sanitize_draft(
+    deck: DeckSpec, draft: SlideDraft, context: Context, allow_images: bool, query: str, focus: str = ""
+) -> SlideDraft:
     """Keep a slide that still breaks a rule after the repair attempt: drop what is invalid instead of failing the job."""
-    selected = json.loads(context.prompt(query))["selected_source_excerpts"]
+    selected = json.loads(context.prompt(query, focus))["selected_source_excerpts"]
     locations = {(row["source_id"], row["location"]) for row in selected}
     assets = {asset["id"] for asset in context.images}
     fields = {

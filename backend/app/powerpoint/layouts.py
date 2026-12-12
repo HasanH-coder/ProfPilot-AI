@@ -72,6 +72,11 @@ class OutlineItem(Spec):
 class Outline(Spec):
     objectives: list[Short]
     items: list[OutlineItem]
+    # Commitments every slide batch shares, because batches are written in parallel and see only the plan: the
+    # symbols and terms as the sources use them ("k: number of clusters"), and the exact data that the worked
+    # example and the checks reuse from slide to slide. Older plans lack both.
+    notation: list[Short] = []
+    running_example: Body = ""
 
 
 class Batch(Spec):
