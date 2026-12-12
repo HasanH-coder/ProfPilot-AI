@@ -572,7 +572,7 @@ def _busy_pause(error: openai.OpenAIError, attempt: int, pauses: Sequence[float]
     if attempt >= len(pauses):
         return None
     if isinstance(error, openai.RateLimitError):
-        if getattr(error, "code", None) == "insufficient_quota" or _too_large(error):
+        if _out_of_credit(error) or _too_large(error):
             return None
         if (_limit_kind(error) or "").endswith("per day"):
             # A daily limit doesn't clear within a job's wait.
@@ -587,6 +587,14 @@ def _busy_pause(error: openai.OpenAIError, attempt: int, pauses: Sequence[float]
     return min(after, longest) if after > 0 else pauses[attempt]
 
 
+def _out_of_credit(error: openai.OpenAIError) -> bool:
+    """An exhausted balance or budget. OpenAI names it in the code ("insufficient_quota", or now
+    "credit_balance_exhausted") or only in the error's type, so both are read."""
+    return "insufficient_quota" in (getattr(error, "code", None), getattr(error, "type", None)) or (
+        getattr(error, "code", None) == "credit_balance_exhausted"
+    )
+
+
 def _too_large(error: openai.OpenAIError) -> tuple[int, int] | None:
     """A request bigger than the account's per-minute limit on its own (Limit, Requested): waiting won't help."""
     match = _TOO_LARGE.search(str(getattr(error, "message", "") or ""))
@@ -598,7 +606,7 @@ def _too_large(error: openai.OpenAIError) -> tuple[int, int] | None:
 def _translate_error(error: Exception, purpose: str) -> AppError:
     """OpenAI errors become safe messages. Details are logged without content."""
     if isinstance(error, openai.RateLimitError):
-        if getattr(error, "code", None) == "insufficient_quota":
+        if _out_of_credit(error):
             # OpenAI reports an exhausted balance or budget as a rate limit; waiting won't help.
             logger.error("%s: the OpenAI account is out of credit", purpose)
             return AIServiceError(

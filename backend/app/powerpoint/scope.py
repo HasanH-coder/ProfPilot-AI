@@ -14,6 +14,8 @@ PAGES = re.compile(
     re.I,
 )
 OMIT = re.compile(r"\b(?:skip|omit|except|exclude|excluding|ignore|without|do not use|don't use|not)\s*$", re.I)
+# Problems with the AI account or service, whose own message says what to do; a smaller range wouldn't help.
+SERVICE_ERRORS = {"ai_quota", "ai_not_configured", "ai_busy", "ai_timeout", "ai_request_too_large"}
 
 
 def page_limits(brief: str) -> tuple[set[int], set[int]]:
@@ -123,6 +125,8 @@ async def select_evidence(db, ai, request, context: Context, checkpoint, ask) ->
                     ),
                 )
             except AppError as exc:
+                if exc.code in SERVICE_ERRORS:
+                    raise
                 raise AIServiceError("Source selection failed. Retry or specify a smaller range.") from exc
             picked.extend(i for i in result.relevant if start <= i < start + len(previews))
             missing = {term.strip()[:100] for term in result.missing if term.strip()}

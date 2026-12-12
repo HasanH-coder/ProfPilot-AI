@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.core.config import settings
-from app.core.errors import InvalidInputError
+from app.core.errors import AIBusyError, AIServiceError, InvalidInputError
 from app.powerpoint import jobs, quality
 from app.powerpoint.ai import configured_cost, operation_model, sanitize_draft
 from app.powerpoint.context import Context
@@ -54,6 +54,26 @@ async def test_only_allowed_evidence_can_be_selected():
     assert [row["location"] for row in context.excerpts] == ["Page 4", "Page 2"]
     assert "power" in context.warnings[-1]
     await select_evidence(None, None, request.model_copy(update={"engine": "gamma"}), context, {}, None)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (AIServiceError("ProfPilot's OpenAI account has run out of credit.", code="ai_quota"), "run out of credit"),
+        (AIBusyError(), "busy"),
+        (AIServiceError("The reply was unusable.", code="ai_invalid_output"), "smaller range"),
+    ],
+)
+async def test_source_selection_keeps_what_the_ai_service_said(error, message):
+    """An empty AI balance or a busy service is said as such; only a reply problem suggests a smaller range."""
+
+    async def choose(*args, **kwargs):
+        raise error
+
+    with pytest.raises(AIServiceError) as raised:
+        await select_evidence(None, None, JobRequest(topic="Test"), sample(), {}, choose)
+    assert message in raised.value.message
 
 
 def test_routing_and_prices(monkeypatch):
