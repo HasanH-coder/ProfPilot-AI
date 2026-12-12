@@ -76,14 +76,17 @@ Both comparison decks were exported slide by slide to PNG through desktop PowerP
   - Backend: 701 passed. The 11 failures all export through the Node renderer, whose packages (`pptxgenjs`, `jszip`, `mathjax-full`) aren't installed here. They are the 9 known renderer tests plus 2 job tests that render at the end. They fail the same way without this round's changes.
   - Frontend: diagram geometry and studio tests 12/12. eslint is clean.
 
-Not fixed, seen in the review: two worked-example slides kept topic titles ("Precision and Recall", "Regression Metrics") instead of the claims the planner is told to write.
+- **Topic titles:** two worked-example slides kept topic titles ("Precision and Recall", "Regression Metrics") instead of claims.
+  - The plan check now flags content, columns and example slides whose title has fewer than four words, and asks the model to state the point.
+  - Like the other style rules, it applies to the first answer only. The repair keeps the hard rules, so a deck is never lost over a title.
+  - Test fixtures with short titles were updated because the fake AI has no repair attempt.
+- **Local test tip:** with `PPT_RENDERER_PATH` set to a stub script that copies any valid `.pptx` to its second argument, the job tests run through planning and writing on a machine without the renderer. The 6 that still fail then are content checks on the placeholder file.
 
 ## What's left (next steps)
 
 1. **Run Gamma live once.** So far it's tested only against a fake Gamma client. The user sets `GAMMA_API_KEY` in the backend environment; never write keys into code. The Free plan allows up to 10 cards and 2 jobs at once.
 2. **Generate a fresh deck with this branch and look at it** in desktop PowerPoint. Round 2 was checked on the old decks with the table attribute patched, because this machine can't run the renderer. To view a deck: open it in PowerPoint, or export each slide to PNG through COM (`Presentation.Slides(i).Export(path, "PNG")`).
-3. **Topic titles:** consider a repair rule when a title has no verb, or a planner example per layout.
-4. **Review, then merge:**
+3. **Review, then merge:**
    - Open a pull request from `feat/slide-mastery` into `main`.
    - Let CI run, including the renderer tests.
    - Merge only after the user agrees.

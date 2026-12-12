@@ -232,6 +232,7 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
 
 
 SHORT_DECK = 12  # Slides. Up to this size the plan is written at low reasoning effort.
+CLAIM_LAYOUTS = {"content", "columns", "example"}  # Roles whose title states the slide's point.
 
 PLAN_IMAGES = """Pictures are available. Choose one or two slides where a picture teaches better than text: a
 real-world scene, a physical object, an experiment or a visual metaphor for the idea. Start the visual part of
@@ -264,6 +265,17 @@ def check_outline(outline: Outline, count: int, *, paired: bool = False, strict:
             issues.append("Start the lecture with a title slide.")
         if count >= 8 and not {"example", "exercise"} & {item.layout for item in outline.items}:
             issues.append("Include at least one worked example or exercise slide.")
+        # A teaching slide's title states its point, which takes a few words; two or three words name a topic.
+        labels = [
+            str(number)
+            for number, item in enumerate(outline.items, 1)
+            if item.layout in CLAIM_LAYOUTS and len(item.title.split()) < 4
+        ]
+        if labels:
+            issues.append(
+                f"Slides {', '.join(labels)} have topic titles. State each slide's point as a short claim "
+                '("Accuracy misleads on imbalanced data", not "Accuracy").'
+            )
     return issues
 
 

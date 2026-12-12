@@ -125,6 +125,21 @@ def test_outline_rules_are_strict_first_and_hard_on_repair():
     assert "Start the lecture with a title slide." in strict
     assert "Include at least one worked example or exercise slide." in strict
     assert check_outline(outline, 8, strict=False) == []
+    claims = Outline(
+        objectives=["Evaluate models"],
+        items=[
+            OutlineItem(title="Evaluating Models", objective="o", layout="title", message="m0"),
+            OutlineItem(title="Precision and Recall", objective="o", layout="example", message="m1"),
+            OutlineItem(title="Accuracy misleads on imbalanced data", objective="o", layout="content", message="m2"),
+            OutlineItem(title="Regression Metrics", objective="o", layout="content", message="m3"),
+            OutlineItem(title="Key Takeaways", objective="o", layout="summary", message="m4"),
+        ],
+    )
+    assert [issue for issue in check_outline(claims, 5) if "topic titles" in issue] == [
+        "Slides 2, 4 have topic titles. State each slide's point as a short claim (\"Accuracy misleads on "
+        'imbalanced data", not "Accuracy").'
+    ]
+    assert check_outline(claims, 5, strict=False) == []
     validate = lenient(lambda _: ["style problem"], lambda _: [])
     assert validate(outline) == ["style problem"]
     assert validate(outline) == []
@@ -171,7 +186,7 @@ async def test_batches_are_written_in_parallel_and_saved_in_order(supabase, ai, 
             objectives=["Evaluate"],
             items=[
                 OutlineItem(
-                    title=f"Slide {index + 1}",
+                    title=f"Slide {index + 1} proves one idea",
                     objective="o",
                     layout="title" if index == 0 else "example" if index == 1 else "content",
                     message=f"Message {index + 1}",
@@ -189,7 +204,8 @@ async def test_batches_are_written_in_parallel_and_saved_in_order(supabase, ai, 
     await asyncio.wait_for(asyncio.gather(*runner.tasks.values()), timeout=90)
     assert (await db.select_one(JOBS, filters=[("id", "eq", job["id"])]))["status"] == "complete"
     assert peak == 3
-    assert [slide.title for slide in (await get_deck(db, deck.id)).slides] == [f"Slide {index + 1}" for index in range(15)]
+    titles = [f"Slide {index + 1} proves one idea" for index in range(15)]
+    assert [slide.title for slide in (await get_deck(db, deck.id)).slides] == titles
 
 
 def gamma_pptx() -> bytes:

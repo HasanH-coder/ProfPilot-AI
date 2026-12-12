@@ -61,7 +61,7 @@ def setup_full(ai, *, count, with_image=False):
             objectives=["Explain algorithm behavior"],
             items=[
                 OutlineItem(
-                    title=f"Checkpoint {index + 1}",
+                    title=f"Checkpoint {index + 1} schedules fairly",
                     layout="title" if index == 0 else "example" if index == 1 else "content",
                     objective="Practice a concept",
                     message=f"Checkpoint {index + 1} teaches one distinct idea.",
@@ -202,7 +202,7 @@ def test_outline_approval_resumes_and_generates_100_valid_slides(api, ai):
     assert response.status_code == 200, response.text
     presentation = Presentation(io.BytesIO(response.content))
     assert len(presentation.slides) == 100
-    assert presentation.slides[99].shapes[0].text == "Checkpoint 100"
+    assert presentation.slides[99].shapes[0].text == "Checkpoint 100 schedules fairly"
     usage = api.get(BASE + "/usage", headers=auth()).json()
     assert sum(row["operation"] == "full_generation" for row in usage) == 20
     assert api.get(BASE + "/usage", headers=auth("token-b")).json() == []
@@ -422,7 +422,7 @@ async def test_twenty_mocked_professors_use_a_bounded_worker_pool(supabase, ai, 
         return Outline(
             items=[
                 OutlineItem(
-                    title="Scheduling objective",
+                    title="Turnaround measures completion time",
                     layout="content",
                     objective="Explain turnaround",
                     message="Turnaround measures completion time from arrival.",
