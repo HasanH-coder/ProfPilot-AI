@@ -20,6 +20,7 @@ from app.powerpoint.assets import create_asset, read_asset
 from app.powerpoint.context import Context
 from app.powerpoint.illustrated import subject
 from app.powerpoint.layouts import (
+    OPTION,
     Batch,
     GenerationRequest,
     Outline,
@@ -383,6 +384,12 @@ def check_drafts(
             issues.append(
                 f"Slide {index} has an answer but is not a quick check: use the exercise layout, put the question "
                 'then three or four "a) ..." options in points, and name the right letter in answer.'
+            )
+        lettered = sum(bool(OPTION.match(point.strip())) for point in draft.points)
+        if draft.layout == "exercise" and lettered >= 2 and not draft.answer.strip():
+            issues.append(
+                f"Slide {index} lists lettered options without an answer: name the right letter in answer so the "
+                "next slide can reveal it."
             )
         try:
             layout_slide(deck, draft, image_id=draft.image_asset or None)

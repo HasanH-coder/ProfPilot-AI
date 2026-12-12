@@ -162,6 +162,50 @@ def table_height(rows: list[list[str]], width: float, size: float) -> float:
     return total
 
 
+RIGID = {"table", "code", "secondary"}
+
+
+def visual_need(kind: str, payload, width: float, code_size: float, table_font: float) -> float | None:
+    """Inches a stacked visual wants. Tables, code and note text cannot shrink much; a formula scales, but
+    reads best near its natural height; pictures, diagrams and charts (None) take whatever is left."""
+    if kind == "table":
+        return table_height(payload, width, table_font)
+    if kind == "code":
+        return 0.32 + code_size * 1.30 / 72 * (payload.count("\n") + 1)
+    if kind == "secondary":
+        across = max(10, int(width * 72 / (18 * 0.52)))
+        return 0.15 + 18 * 1.25 / 72 * sum(max(1, math.ceil(len(item) / across)) for item in payload)
+    if kind == "equation":
+        return max(1.0, 0.30 + 0.42 * (payload.count("\\\\") + 1))
+    return None
+
+
+def stack_heights(wants: list[tuple[str, float | None]], free: float, floor: float = 1.0) -> list[float]:
+    """Split a column's height between stacked visuals: rigid ones get what they need, formulas up to their
+    natural height, and the rest is shared by the visuals that scale, each at least `floor` inches."""
+    elastic = [index for index, (kind, _) in enumerate(wants) if kind not in RIGID]
+    rigid_total = sum(want for kind, want in wants if kind in RIGID)
+    room = free - rigid_total
+    if room < floor * len(elastic):
+        # Even the rigid visuals do not fit: they share what the scalable ones leave.
+        scale = max(0.0, free - floor * len(elastic)) / rigid_total if rigid_total else 0.0
+        return [want * scale if kind in RIGID else floor for kind, want in wants]
+    heights = [want if kind in RIGID else 0.0 for kind, want in wants]
+    if not elastic:
+        spare = room / len(wants)
+        return [height + spare for height in heights]
+    formulas = [index for index in elastic if wants[index][1] is not None]
+    fill = [index for index in elastic if wants[index][1] is None]
+    budget = room - floor * len(fill)
+    asked = sum(wants[index][1] for index in formulas)
+    for index in formulas:
+        share = wants[index][1] if not fill else wants[index][1] * min(1.0, budget / asked)
+        heights[index] = max(floor, share if fill else room * wants[index][1] / asked)
+    for index in fill:
+        heights[index] = (room - sum(heights[i] for i in formulas)) / len(fill)
+    return heights
+
+
 def layout_slide(
     deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=None, cards: bool = True, reveal: bool = False
 ) -> Slide:
@@ -189,6 +233,7 @@ def layout_slide(
         return Text(**bounds(x, y, w, h), text=value, bullets=bullets, style=body.model_copy(update={"size": size, **style}))
 
     has_visual = bool(image_id or draft.nodes or draft.code or draft.latex or draft.table or draft.series or secondary)
+    formula_left = False
     background = None
     if cover:
         # Covers and section dividers: a full accent background with light type.
@@ -365,9 +410,27 @@ def layout_slide(
             elif panel:
                 elements.append(text_box(value, 4.35, top, 8.45, bottom - top, ceiling=text_size, bullets=True))
             else:
-                elements.append(
-                    text_box(value, 0.72, top + 0.05, width, bottom - top - 0.05, ceiling=text_size, floor=14, bullets=True)
-                )
+                text_h = bottom - top - 0.05
+                shares = draft.latex and any((image_id, draft.nodes, draft.code, draft.table, draft.series))
+                formula_h = visual_need("equation", draft.latex, 0, 0, 0)
+                # Estimated height of the points at full size (fit_size's model), plus breathing room.
+                capacity = max(1, int((width * sx - text_size / 72) * 72 / (text_size * 0.55)))
+                lines = sum(max(1, math.ceil(len(line) / capacity)) for line in value.splitlines())
+                used = lines * text_size * 1.2 / 72 / sy + 0.25
+                if shares and used + 0.25 + formula_h <= text_h:
+                    # A formula sharing the right column with a table or figure gets squeezed; when the points
+                    # are short it reads well under them instead, the way a lecture derives it from the text.
+                    formula_left = True
+                    elements.append(text_box(value, 0.72, top + 0.05, width, used, ceiling=text_size, bullets=True))
+                    elements.append(
+                        Equation(
+                            **bounds(0.72, top + 0.05 + used + 0.25, width, min(formula_h, text_h - used - 0.25)),
+                            latex=draft.latex,
+                            style=body.model_copy(update={"stroke": theme.accent}),
+                        )
+                    )
+                else:
+                    elements.append(text_box(value, 0.72, top + 0.05, width, text_h, ceiling=text_size, floor=14, bullets=True))
         x, width = (6.52, 6.10) if points else (0.75, 11.85)
         content_y, content_h = top + 0.05, bottom - top - 0.05
     visual_types = [
@@ -376,7 +439,7 @@ def layout_slide(
             ("image", image_id),
             ("diagram", draft.nodes),
             ("code", draft.code),
-            ("equation", draft.latex),
+            ("equation", "" if formula_left else draft.latex),
             ("table", draft.table),
             ("chart", draft.series),
             ("secondary", secondary),
@@ -397,21 +460,26 @@ def layout_slide(
     if visual_types:
         gap = 0.20
         free = content_h - gap * (len(visual_types) - 1)
-        heights = [free / len(visual_types)] * len(visual_types)
         table_font = compact.size
-        kinds = [kind for kind, _ in visual_types]
-        if "table" in kinds:
-            # Rows grow as their cells wrap, so the table takes the height it needs first and the other visuals
-            # share what is left (at least an inch each); its text shrinks only if even that is too little.
-            others = len(kinds) - 1
-            room = free - 1.0 * others
+
+        def wants(font):
+            return [
+                (kind, None if need is None else need / sy)
+                for kind, payload in visual_types
+                for need in [visual_need(kind, payload, width * sx, compact.size, font)]
+            ]
+
+        if draft.table:
+            # Rows grow as their cells wrap; the table's text shrinks only while the column cannot hold
+            # every rigid visual plus an inch for each one that scales.
             table_font = table_size(draft.table, width * sx, compact.size)
-            while table_font > 12 and table_height(draft.table, width * sx, table_font) > room * sy:
+            while table_font > 12:
+                needs = wants(table_font)
+                rigid = sum(want for kind, want in needs if kind in RIGID)
+                if rigid + sum(kind not in RIGID for kind, _ in needs) <= free:
+                    break
                 table_font -= 1
-            need = table_height(draft.table, width * sx, table_font) / sy
-            if others:
-                share = min(max(need, free / len(kinds)), room)
-                heights = [share if kind == "table" else (free - share) / others for kind in kinds]
+        heights = stack_heights(wants(table_font), free) if len(visual_types) > 1 else [free]
         top_y = content_y
         for (kind, payload), block_height in zip(visual_types, heights, strict=True):
             block = bounds(x, top_y, width, block_height)

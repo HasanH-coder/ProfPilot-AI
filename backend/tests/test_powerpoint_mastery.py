@@ -22,6 +22,7 @@ from app.powerpoint.layouts import (
     is_chrome,
     layout_slide,
     quiz_parts,
+    stack_heights,
     table_height,
     table_size,
     tint,
@@ -216,7 +217,8 @@ def test_wrapping_tables_get_the_room_they_need_and_cover_points_stay_subtitle()
     table = next(obj for obj in content.elements if type(obj).__name__ == "Table")
     equation = next(obj for obj in content.elements if type(obj).__name__ == "Equation")
     assert table.height >= table_height(F1_TABLE, table.width, table.style.size) - 1e-6
-    assert table.y + table.height <= 6.95 and equation.y + equation.height <= table.y
+    # The table keeps the right column; the short formula moves under the points rather than squeezing it.
+    assert table.y + table.height <= 6.95 and equation.x + equation.width <= table.x
     assert equation.height >= 1.0
     assert table_height([["a b c d e f g h i j k l m n o p"] * 4], 6.1, 14) > table_height([["a"] * 4], 6.1, 14)
     # A second point list on a cover joins the subtitle instead of filling an empty white panel.
@@ -346,6 +348,33 @@ def test_a_quick_check_is_laid_out_as_options_and_revealed_on_the_next_slide():
     assert any("not a quick check" in issue for issue in check_drafts([broken], 1, deck, context, False, "q"))
     assert not check_drafts([draft("Screening check", **QUIZ)], 1, deck, context, False, "q")
     assert sanitize_draft(deck, broken, context, False, "q").answer == ""
+    # Options with no answer would leave the question unrevealed.
+    unanswered = draft("Screening check", **QUIZ | {"answer": ""})
+    assert any("without an answer" in issue for issue in check_drafts([unanswered], 1, deck, context, False, "q"))
+
+
+def test_a_long_formula_moves_under_short_points_instead_of_shrinking_beside_a_table():
+    latex = r"\begin{aligned}" + r" \\ ".join(f"x_{index} &= {index}" for index in range(6)) + r"\end{aligned}"
+    rows = [["House", "Actual", "Predicted", "Absolute error", "Squared error"]] + [["1", "200", "190", "10", "100"]] * 5
+    deck = deck_of(
+        draft(
+            "Regression metrics",
+            layout="example",
+            points=["MAE and RMSE use target units."],
+            latex=latex,
+            table=rows,
+            secondary=["Hypothetical house prices in thousands of dollars."],
+        )
+    )
+    slide = deck.slides[0]
+    equation = next(obj for obj in slide.elements if type(obj).__name__ == "Equation")
+    table = next(obj for obj in slide.elements if type(obj).__name__ == "Table")
+    assert equation.x < 1 and equation.height >= 2.5 and table.x > 6
+    assert inspect_deck(deck) == []
+    # With no points to sit under, a formula and a table share the column by what each needs.
+    assert stack_heights([("equation", 2.82), ("table", 2.0)], 4.0) == pytest.approx([2.0, 2.0])
+    assert stack_heights([("table", 2.0), ("diagram", None)], 4.0) == pytest.approx([2.0, 2.0])
+    assert stack_heights([("table", 5.0), ("diagram", None)], 4.0) == pytest.approx([3.0, 1.0])
 
 
 @pytest.mark.anyio
