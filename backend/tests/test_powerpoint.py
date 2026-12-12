@@ -189,6 +189,9 @@ def test_outline_approval_resumes_and_generates_100_valid_slides(api, ai):
     assert not ai.calls_for("ppt_full_generation")
     assert api.get(f"{BASE}/jobs/{job_id}", headers=auth("token-b")).status_code == 404
     outline["outline"]["items"][0]["title"] = "Professor-approved first slide"
+    # A professor's short topic title is their call; only the planner is held to claim titles.
+    content = [item for item in outline["outline"]["items"][:-1] if item["layout"] == "content"]
+    content[0]["title"] = "Scheduling"
     assert api.post(f"{BASE}/jobs/{job_id}/continue", headers=auth(), json=outline["outline"]).status_code == 200
     status = wait_job(api, job_id)
     assert status["status"] == "complete", status

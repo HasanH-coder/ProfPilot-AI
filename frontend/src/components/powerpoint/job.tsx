@@ -4,6 +4,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/api/client";
 import { ppt } from "@/lib/powerpoint/api";
 import type { Job, Outline } from "@/lib/powerpoint/types";
@@ -66,14 +67,27 @@ export function GenerationStatus({ job, onUpdate, onComplete, onExport }: {
     <Problem message={error || job.error || ""} />
     {job.status === "awaiting_outline" && job.outline && <form onSubmit={(event) => {
       event.preventDefault();
-      const titles = new FormData(event.currentTarget).getAll("title").map(String);
-      if (job.outline) void action("continue", { ...job.outline, items: job.outline.items.map((item, index) => ({ ...item, title: titles[index] })) });
+      const form = new FormData(event.currentTarget);
+      const titles = form.getAll("title").map(String);
+      const shared = job.outline?.running_example === undefined ? {} : {
+        notation: String(form.get("notation") ?? "").split("\n").map((line) => line.trim().slice(0, 250)).filter(Boolean),
+        running_example: String(form.get("running_example") ?? "").trim(),
+      };
+      if (job.outline) void action("continue", { ...job.outline, ...shared, items: job.outline.items.map((item, index) => ({ ...item, title: titles[index] })) });
     }}>
       <div className="ppt-outline">
         <p className="mb-2 font-medium">Review the lecture outline</p>
         {job.outline.items.map((item, index) => <Field key={index} label={`Slide ${index + 1} · ${item.layout}`} help={item.objective}>
           <Input name="title" required maxLength={250} defaultValue={item.title} />
         </Field>)}
+        {job.outline.running_example !== undefined && <>
+          <Field label="Running example" help="The data every worked example and quick check reuses, so the steps stay consistent.">
+            <Textarea name="running_example" maxLength={6000} rows={3} defaultValue={job.outline.running_example} />
+          </Field>
+          <Field label="Notation" help="One symbol or term per line, as the slides should write it.">
+            <Textarea name="notation" rows={3} defaultValue={(job.outline.notation ?? []).join("\n")} />
+          </Field>
+        </>}
       </div>
       <Button type="submit" disabled={busy}>Approve outline and generate slides</Button>
     </form>}
