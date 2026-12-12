@@ -23,7 +23,7 @@ class Theme(Spec):
     font: Title = "Arial"
     heading_size: float = Field(default=32, ge=16, le=56)
     body_size: float = Field(default=22, ge=12, le=36)
-    background: Color = "#FFFFFF"
+    background: Color = "#F8F8F8"  # The AUB template's light content area; the header band stays white.
     ink: Color = "#242125"
     accent: Color = "#830029"
     slide_numbers: bool = True

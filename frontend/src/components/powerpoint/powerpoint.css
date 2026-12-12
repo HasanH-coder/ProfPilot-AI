@@ -360,8 +360,10 @@
   font-size: clamp(0.65rem, 1.1vw, 1rem);
 }
 .ppt-slide-table { table-layout: fixed; width: 100%; height: 100%; border-collapse: collapse; font: inherit; }
-.ppt-slide-table :is(th, td) { padding: 0.19em; border: 1px solid #c9bec3; font: inherit; }
-.ppt-slide-table th { background: #f5edf0; font-weight: 700; }
+.ppt-slide-table :is(th, td) { padding: 0.19em; border: 1px solid #8c8c8c; font: inherit; background: #fff; }
+.ppt-slide-table th { color: #fff; font-weight: 700; }
+.ppt-slide-table tbody tr:nth-child(even) td { background: #e4e4e4; }
+.ppt-equation-frame { display: block; padding: 0.4em 0.6em; border: 2px solid; }
 .ppt-chart-svg, .ppt-diagram, .ppt-diagram svg, .ppt-line svg { width: 100%; height: 100%; }
 .ppt-diagram, .ppt-line { position: relative; width: 100%; height: 100%; }
 .ppt-diagram-node, .ppt-diagram-label { position: absolute; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; text-align: center; }

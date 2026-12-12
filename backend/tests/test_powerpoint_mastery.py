@@ -19,6 +19,7 @@ from app.powerpoint.layouts import (
     blank_slide,
     content_elements,
     fit_size,
+    is_chrome,
     layout_slide,
     quiz_parts,
     table_height,
@@ -63,8 +64,32 @@ def test_cards_are_optional_and_decorations_are_not_content():
     plain = layout_slide(deck, draft("Definition", points=["One", "Two"]), cards=False)
     assert [type(obj).__name__ for obj in content_elements(plain)] == ["Text"]
     assert content_elements(plain)[0].bullets
-    assert len(blank_slide(deck).elements) == 1
+    # A hand-built slide starts with its title and the deck's header, nothing else.
+    title, *header = blank_slide(deck).elements
+    assert title.text == "Untitled slide" and header and all(map(is_chrome, header))
     assert tint("#000000", 0.5) == "#808080"
+
+
+def test_slides_follow_the_aub_template():
+    deck = DeckSpec(title="Evaluating models", course="CMPS 262")
+    band = layout_slide(
+        deck, draft("Accuracy hides minority-class errors", points=["95% accuracy"], table=[["a", "b"], ["1", "2"]])
+    )
+    panel = layout_slide(deck, draft("A decision boundary separates classes", points=["It is a line or surface."]))
+    dense = layout_slide(deck, draft("Long explanation", points=["word " * 40] * 4))
+    # The title is the first object and carries the accent band (or the left panel) as its own fill.
+    for slide, width in ((band, 13.03), (panel, 3.75), (dense, 13.03)):
+        title = slide.elements[0]
+        assert title.text == slide.title and title.style.fill == deck.theme.accent and round(title.width, 2) == width
+        assert title.style.color == "#FFFFFF" and not title.locked
+    header = [obj.text for obj in band.elements if isinstance(obj, Text) and is_chrome(obj)]
+    assert header == ["CMPS 262", "Evaluating models"]
+    assert not any(map(is_chrome, content_elements(band)))
+    table = next(obj for obj in band.elements if type(obj).__name__ == "Table")
+    assert table.style.stroke == deck.theme.accent and table.style.align == "center"
+    assert deck.theme.background == "#F8F8F8"
+    divider = layout_slide(deck, draft("Classification metrics", layout="section"))
+    assert divider.elements[0].style.align == "center" and len(divider.elements) == 1
 
 
 def test_fit_size_shrinks_to_the_box_but_respects_the_floor():
@@ -89,7 +114,8 @@ def test_tables_shrink_so_no_word_breaks_and_covers_frame_their_visuals():
     diagram = next(obj for obj in cover.elements if type(obj).__name__ == "Diagram")
     assert panel.allow_overlap and panel.x < diagram.x and panel.x + panel.width > diagram.x + diagram.width
     assert next(obj for obj in table_slide.elements if type(obj).__name__ == "Table").style.size == 12
-    assert [obj.shape for obj in exercise.elements if isinstance(obj, Shape) and obj.allow_overlap] == ["rect"]
+    panels = [obj.shape for obj in exercise.elements if isinstance(obj, Shape) and obj.allow_overlap and not is_chrome(obj)]
+    assert panels == ["rect"]
     assert inspect_deck(deck) == []
 
 
@@ -190,7 +216,7 @@ def test_wrapping_tables_get_the_room_they_need_and_cover_points_stay_subtitle()
     table = next(obj for obj in content.elements if type(obj).__name__ == "Table")
     equation = next(obj for obj in content.elements if type(obj).__name__ == "Equation")
     assert table.height >= table_height(F1_TABLE, table.width, table.style.size) - 1e-6
-    assert table.y + table.height <= 6.82 and equation.y + equation.height <= table.y
+    assert table.y + table.height <= 6.95 and equation.y + equation.height <= table.y
     assert equation.height >= 1.0
     assert table_height([["a b c d e f g h i j k l m n o p"] * 4], 6.1, 14) > table_height([["a"] * 4], 6.1, 14)
     # A second point list on a cover joins the subtitle instead of filling an empty white panel.
@@ -309,7 +335,7 @@ def test_a_quick_check_is_laid_out_as_options_and_revealed_on_the_next_slide():
     assert [row.text for row in rows[0]] == ["a)  Precision", "b)  Recall", "c)  Accuracy"]
     assert rows[1][1].text == "b)  Recall  ✓" and rows[1][1].style.bold
     assert not any(row.style.bold for row in rows[0]) and rows[1][0].style.fill == "#FFFFFF"
-    kickers = [next(obj.text for obj in slide.elements if isinstance(obj, Text) and obj.y < 0.3) for slide in (plain, shown)]
+    kickers = [next(obj.text for obj in slide.elements if isinstance(obj, Text) and obj.y > 2) for slide in (plain, shown)]
     assert kickers == ["QUICK CHECK", "ANSWER"]
     deck.slides = [plain, shown]
     assert inspect_deck(DeckSpec.model_validate(deck.model_dump())) == []

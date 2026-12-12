@@ -136,7 +136,9 @@ def test_manual_edit_assets_ownership_history_and_export(api, ai):
     assert [row["revision"] for row in api.get(path + "/revisions", headers=auth()).json()] == [1, 0]
     restored = api.post(path + "/revisions/0/restore", json={"revision": 1}, headers=auth()).json()
     assert restored["revision"] == 2
-    assert len(restored["slides"][0]["elements"]) == 1
+    # Revision 0's blank slide: its title and the locked template header.
+    assert [element["locked"] for element in restored["slides"][0]["elements"]][0] is False
+    assert all(element["locked"] for element in restored["slides"][0]["elements"][1:])
 
     another = new_deck(api, token="token-b")
     another["slides"][0]["elements"].append(deck["slides"][0]["elements"][-1])

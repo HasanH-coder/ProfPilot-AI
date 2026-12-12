@@ -194,11 +194,14 @@ def layout_slide(
         # Covers and section dividers: a full accent background with light type.
         background = theme.accent
         light = "#FFFFFF"
-        title_width = 7.0 if has_visual else 11.4
+        # A section divider is its name alone, centered, as in the AUB template; the cover sets title and course left.
+        divider = role == "section" and not has_visual
+        title_x, title_width = (0.9, 11.53) if divider else (0.90, 7.0 if has_visual else 11.4)
+        align = "center" if divider else "left"
         elements = [
             text_box(
                 title,
-                0.90,
+                title_x,
                 1.70 if role == "title" else 2.35,
                 title_width,
                 1.70,
@@ -206,44 +209,94 @@ def layout_slide(
                 floor=28,
                 color=light,
                 bold=True,
-            ),
-            Shape(
-                **bounds(0.93, 3.55 if role == "title" else 4.15, 1.1, 0.07),
-                shape="rect",
-                style=Style(fill=tint(theme.accent, 0.55), stroke=tint(theme.accent, 0.55)),
+                align=align,
             ),
         ]
+        if not divider:
+            elements.append(
+                Shape(
+                    **bounds(0.93, 3.55 if role == "title" else 4.15, 1.1, 0.07),
+                    shape="rect",
+                    style=Style(fill=tint(theme.accent, 0.55), stroke=tint(theme.accent, 0.55)),
+                )
+            )
         if points:
             elements.append(
                 text_box(
                     "\n".join(points)[:600],
-                    0.93,
-                    3.85 if role == "title" else 4.45,
+                    title_x + 0.03,
+                    3.85 if role == "title" else 4.30,
                     title_width,
                     2.2,
                     ceiling=min(26, theme.body_size + 2),
                     color=tint(theme.accent, 0.85),
+                    align=align,
                 )
             )
         x, width, content_y, content_h = 8.30, 4.35, 1.40, 4.90
     else:
-        elements = [
-            text_box(title, 0.66, 0.48, 12.0, 0.92, ceiling=theme.heading_size, floor=22, color=theme.accent, bold=True),
-            Shape(**bounds(0.70, 1.46, 0.9, 0.06), shape="rect", style=Style(fill=theme.accent, stroke=theme.accent)),
-        ]
+        # The AUB lecture template: a white header with the course and the lecture name over a light content area,
+        # and the title in white on an accent band. A text-only slide whose points do not suit cards puts its title
+        # in an accent panel down the left instead, like the template's definition slides. The title text box carries
+        # the band's fill itself, because the title stays the slide's first object and objects draw in order.
         quiz = quiz_parts(draft)
+        text_size = theme.body_size if role != "references" else min(18, theme.body_size)
+        card_role = role not in ("exercise", "references")
+        as_cards = bool(
+            points and not has_visual and cards and card_role and 2 <= len(points) <= 4 and max(map(len, points)) <= 140
+        )
+        # The panel narrows the text column, so it is kept for short definition-style text; dense text gets the band.
+        panel = role == "content" and 0 < sum(map(len, points)) <= 520 and not has_visual and not as_cards and not quiz
+        white = "#FFFFFF"
+        heading = Style(font=theme.font, color=white, bold=True, fill=theme.accent)
+        if panel:
+            size = fit_size(title, 3.75 * sx - 0.6, 4.2 * sy, theme.heading_size, 20)
+            elements = [Text(**bounds(0.15, 1.12, 3.75, 6.38), text=title, style=heading.model_copy(update={"size": size}))]
+        else:
+            size = fit_size(title, 13.03 * sx - 0.6, 0.85 * sy, theme.heading_size, 20)
+            elements = [
+                Text(
+                    **bounds(0.15, 1.12, 13.03, 0.95),
+                    text=title,
+                    style=heading.model_copy(update={"size": size, "align": "center"}),
+                )
+            ]
+        chrome = {"locked": True}
+        elements.append(
+            Shape(**bounds(0, 0, 13.333, 1.10), shape="rect", allow_overlap=True, **chrome, style=Style(fill=white, stroke=white))
+        )
+        if deck.course.strip():
+            elements.append(
+                Text(
+                    **bounds(0.45, 0.36, 6.3, 0.42),
+                    text=deck.course.strip()[:150],
+                    **chrome,
+                    style=Style(font=theme.font, size=16, bold=True, color=theme.accent),
+                )
+            )
+        if deck.title.strip():
+            elements.append(
+                Text(
+                    **bounds(6.95, 0.30, 5.9, 0.36),
+                    text=deck.title.strip()[:150],
+                    **chrome,
+                    style=Style(font=theme.font, size=14, color=theme.ink, align="right"),
+                )
+            )
+            elements.append(
+                Shape(**bounds(8.6, 0.70, 4.25, 0.02), shape="rect", **chrome, style=Style(fill="#7F7F7F", stroke="#7F7F7F"))
+            )
         kicker = ("ANSWER" if reveal else "QUICK CHECK") if quiz else KICKERS.get(role)
         if kicker:
             elements.append(
                 Text(
-                    **bounds(0.70, 0.16, 6.0, 0.30),
+                    **bounds(0.30, 2.13, 6.0, 0.28),
                     text=kicker,
+                    **chrome,
                     style=Style(font=theme.font, size=14, bold=True, color=tint(theme.ink, 0.35)),
                 )
             )
-        top, bottom = 1.78, 6.82
-        text_size = theme.body_size if role != "references" else min(18, theme.body_size)
-        card_role = role not in ("exercise", "references")
+        top, bottom = (1.50, 6.95) if panel else (2.45 if kicker else 2.30, 6.95)
         if quiz:
             # The question, then one boxed row per option. The reveal copy fills and ticks the right one, the way
             # professors show an answer on the slide after the question.
@@ -271,23 +324,26 @@ def layout_slide(
                         ),
                     )
                 )
-        elif points and not has_visual and cards and card_role and 2 <= len(points) <= 4 and max(map(len, points)) <= 140:
+        elif as_cards:
             # Short point sets read better as cards than as a bullet list.
             count, gap = len(points), 0.28
             columns = count if count != 4 else 2
             rows = 1 if count != 4 else 2
             card_w = (11.9 - gap * (columns - 1)) / columns
             card_h = min(3.2, (bottom - top - gap * (rows - 1)) / rows)
-            fill = tint(theme.accent, 0.92 if role != "summary" else 0.86)
-            sizes = [fit_size(point, card_w * sx - 0.4, card_h * sy - 0.5, min(24, text_size), 16) for point in points]
+            # White cards with centered text, as in the template; takeaways get an accent border and a number.
+            stroke = theme.accent if role == "summary" else "#D9D9D9"
+            sizes = [fit_size(point, card_w * sx - 0.5, card_h * sy - 0.6, min(24, text_size), 16) for point in points]
             for index, point in enumerate(points):
                 column, row = index % columns, index // columns
                 elements.append(
                     Shape(
                         **bounds(0.70 + column * (card_w + gap), top + 0.05 + row * (card_h + gap), card_w, card_h),
                         shape="roundRect",
-                        text=(f"{index + 1}\n" if role == "summary" else "") + point,
-                        style=Style(font=theme.font, size=min(sizes), color=theme.ink, fill=fill, stroke=tint(theme.accent, 0.7)),
+                        text=(f"{index + 1:02d}\n" if role == "summary" else "") + point,
+                        style=Style(
+                            font=theme.font, size=min(sizes), color=theme.ink, fill="#FFFFFF", stroke=stroke, align="center"
+                        ),
                     )
                 )
         elif points:
@@ -306,8 +362,12 @@ def layout_slide(
                 elements.append(
                     text_box(value, 0.85, top + 0.18, width - 0.3, bottom - top - 0.36, ceiling=text_size, bullets=True)
                 )
+            elif panel:
+                elements.append(text_box(value, 4.35, top, 8.45, bottom - top, ceiling=text_size, bullets=True))
             else:
-                elements.append(text_box(value, 0.72, top + 0.05, width, bottom - top - 0.05, ceiling=text_size, bullets=True))
+                elements.append(
+                    text_box(value, 0.72, top + 0.05, width, bottom - top - 0.05, ceiling=text_size, floor=14, bullets=True)
+                )
         x, width = (6.52, 6.10) if points else (0.75, 11.85)
         content_y, content_h = top + 0.05, bottom - top - 0.05
     visual_types = [
@@ -367,14 +427,23 @@ def layout_slide(
                     **block,
                     text=payload[:4500],
                     language=draft.language[:250],
-                    style=compact.model_copy(update={"fill": "#F2ECEF"}),
+                    style=compact.model_copy(update={"fill": "#FFFFFF", "stroke": theme.accent}),
                 )
                 line_height = compact.size * 1.30 / 72
                 obj.height = min(obj.height, (0.32 + line_height * (payload.count("\n") + 1)) * sy)
             elif kind == "equation":
-                obj = Equation(**block, latex=payload, style=body)
+                # The renderer frames the formula in the accent color, as the template boxes its key equations.
+                obj = Equation(**block, latex=payload, style=body.model_copy(update={"stroke": theme.accent}))
             elif kind == "table":
-                obj = Table(**block, rows=payload, style=compact.model_copy(update={"size": float(table_font)}))
+                # Short cells center, as in the template; prose cells read better left-aligned.
+                short = max((len(str(cell)) for row in payload for cell in row), default=0) <= 24
+                obj = Table(
+                    **block,
+                    rows=payload,
+                    style=compact.model_copy(
+                        update={"size": float(table_font), "align": "center" if short else "left", "stroke": theme.accent}
+                    ),
+                )
                 obj.height = min(obj.height, table_height(payload, block["width"], table_font))
             elif kind == "chart":
                 obj = Chart(**block, categories=draft.categories, series=payload, style=compact.model_copy(update={"size": 12}))
@@ -396,14 +465,16 @@ def layout_slide(
     )
 
 
+def is_chrome(obj) -> bool:
+    """The template's locked header (course, lecture name, rule) and kicker, which sit above the content area."""
+    flat = isinstance(obj, Shape) and not obj.text or isinstance(obj, Text) and not obj.bullets
+    return obj.locked and flat and obj.y + obj.height <= 2.45
+
+
 def content_elements(slide: Slide) -> list:
-    """The objects a draft contributes beyond its title and the layout's decorations (accent rules, panels, kickers)."""
-    return [
-        obj
-        for obj in slide.elements[1:]
-        if not (isinstance(obj, Shape) and not obj.text)
-        and not (isinstance(obj, Text) and not obj.bullets and obj.text in KICKERS.values())
-    ]
+    """The objects a draft contributes beyond its title and the layout's decorations (accent rules, panels, and the
+    locked header and kicker)."""
+    return [obj for obj in slide.elements[1:] if not (isinstance(obj, Shape) and not obj.text) and not obj.locked]
 
 
 def blank_slide(deck: DeckSpec, title: str = "Untitled slide") -> Slide:
@@ -428,14 +499,16 @@ def blank_slide(deck: DeckSpec, title: str = "Untitled slide") -> Slide:
             citations=[],
         ),
     )
-    # A slide the professor builds by hand starts with its title alone, without generated decoration.
-    slide.elements = slide.elements[:1]
+    # A slide the professor builds by hand starts with its title and the deck's header, without other decoration.
+    slide.elements = [obj for index, obj in enumerate(slide.elements) if not index or obj.locked]
     return slide
 
 
 def default_theme(style: str) -> Theme:
     themes = {
         "seminar": Theme(name="Seminar", font="Georgia", accent="#214B61", background="#F9FCFD", heading_size=36),
-        "high-contrast": Theme(name="High Contrast", accent="#351576", ink="#121212", heading_size=38, body_size=25),
+        "high-contrast": Theme(
+            name="High Contrast", accent="#351576", ink="#121212", background="#FFFFFF", heading_size=38, body_size=25
+        ),
     }
     return themes.get(style, Theme())

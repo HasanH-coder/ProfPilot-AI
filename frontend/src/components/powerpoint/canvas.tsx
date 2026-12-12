@@ -121,9 +121,13 @@ function ChartView({ item, accent }: { item: Extract<SlideElement, { type: "char
   </svg>;
 }
 
-function Equation({ latex }: { latex: string }) {
+function Equation({ latex, frame }: { latex: string; frame?: string | null }) {
   const content = katex.renderToString(latex, { throwOnError: false, trust: false, maxSize: 10, maxExpand: 500, displayMode: true });
-  return <div className="ppt-equation" dangerouslySetInnerHTML={{ __html: content }} />;
+  // A framed formula hugs its accent border, as the exported slide draws it.
+  return <div className="ppt-equation">
+    <span className={frame ? "ppt-equation-frame" : undefined} style={frame ? { borderColor: frame } : undefined}
+      dangerouslySetInnerHTML={{ __html: content }} />
+  </div>;
 }
 
 function SlideObjectView({ item, bounds, scale, urls, accent, generatingImage }: {
@@ -136,11 +140,12 @@ function SlideObjectView({ item, bounds, scale, urls, accent, generatingImage }:
       fontWeight: run.bold ? 700 : undefined, fontStyle: run.italic ? "italic" : undefined,
       color: run.color ?? undefined, textDecoration: run.underline ? "underline" : undefined,
     }}>{run.text}</span>)}</span>;
-    case "code": return <pre className="ppt-slide-code">{item.text}</pre>;
+    case "code": return <pre className="ppt-slide-code" style={item.style.stroke
+      ? { border: `${2 * scale / 72}px solid ${item.style.stroke}` } : undefined}>{item.text}</pre>;
     case "shape": return <div className={`ppt-shape ppt-shape-${item.shape}`} style={{
       borderColor: item.style.stroke ?? item.style.color, background: item.style.fill ?? "#F5EDF0",
     }}>{item.text}</div>;
-    case "equation": return <Equation latex={item.latex} />;
+    case "equation": return <Equation latex={item.latex} frame={item.style.stroke} />;
     case "image": return urls[item.asset_id]
       // Blob URLs are authorized by the API and exist only for this editor session.
       // eslint-disable-next-line @next/next/no-img-element
@@ -152,7 +157,8 @@ function SlideObjectView({ item, bounds, scale, urls, accent, generatingImage }:
         </div>
         : <div className="ppt-slide-image-placeholder" aria-label={item.alt}>{item.alt || "Image"}</div>;
     case "table": return <table className="ppt-slide-table">
-      <thead><tr>{item.rows[0].map((value, index) => <th key={index}>{value}</th>)}</tr></thead>
+      <thead><tr>{item.rows[0].map((value, index) => <th key={index}
+        style={{ background: item.style.stroke ?? accent }}>{value}</th>)}</tr></thead>
       <tbody>{item.rows.slice(1).map((row, index) => <tr key={index}>{row.map((value, cell) => <td key={cell}>{value}</td>)}</tr>)}</tbody>
     </table>;
     case "chart": return <ChartView item={item} accent={accent} />;
@@ -259,6 +265,11 @@ export function SlideCanvas({
           fontFamily: item.style.font, fontSize: item.style.size * scale / 72, fontWeight: item.style.bold ? 700 : 400,
           fontStyle: item.style.italic ? "italic" : undefined, textDecoration: item.style.underline ? "underline" : undefined,
           textAlign: item.style.align, lineHeight: 1.16,
+          // A filled text box is a title band or panel: its text sits inset and vertically centered, as exported.
+          ...(item.type === "text" && item.style.fill ? {
+            display: "flex", alignItems: "center", padding: 14 * scale / 72,
+            justifyContent: item.style.align === "center" ? "center" : item.style.align === "right" ? "flex-end" : "flex-start",
+          } : {}),
         };
         const textSample = text || (item.type === "image" ? item.alt : "");
         return <div key={item.id} className={cn("ppt-canvas-object", active && "ppt-object-selected", item.locked && "ppt-object-locked")}
