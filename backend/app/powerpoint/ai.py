@@ -27,6 +27,7 @@ from app.powerpoint.layouts import (
     SlideDraft,
     content_elements,
     layout_slide,
+    quiz_parts,
 )
 from app.powerpoint.live import Progress, SlidePreview
 from app.powerpoint.schema import Body, Code, DeckSpec, Equation, Image, Preferences, Shape, Slide, Spec, Text
@@ -209,8 +210,12 @@ def profile_text(profile: Preferences) -> str:
 
 PLAN_RULES = """Plan the lecture the way an expert teacher builds a deck: a narrative, not a list of topics.
 - Arc: open with a title slide, motivate the topic with a concrete problem or question, then build each concept on the
-  previous one (definition -> intuition -> worked example with real numbers -> pitfalls), add a check-for-understanding
-  exercise after the main concepts, and close with a summary of takeaways. Short decks keep the same arc, compressed.
+  previous one (definition -> intuition -> worked example with real numbers -> pitfalls) and close with a summary of
+  takeaways. Short decks keep the same arc, compressed.
+- Check understanding as you go, the way professors do: after a major concept, plan a quick check (an exercise slide
+  with one multiple-choice question students answer in under a minute), about one per six slides. A longer exercise
+  may follow the main concepts. A major part can open with a discussion question that the next slides answer
+  ("The model is 99% accurate. Should we celebrate?").
 - Each slide teaches exactly one idea. "message" is the single claim the slide proves, as one full sentence a student
   could write down. Messages never repeat across slides.
 - Titles are short (at most nine words) and say the point ("Accuracy misleads on imbalanced data"), not just a topic
@@ -218,7 +223,8 @@ PLAN_RULES = """Plan the lecture the way an expert teacher builds a deck: a narr
 - "brief" tells the slide writer what to show: the example, data, comparison, process or formula to use; the best
   visual (table, chart, diagram, code, equation, image or plain points); and the source locations to draw on.
 - Choose the layout by role: title, section (divider before a major part, only in long decks), content, columns
-  (comparison), example (worked example), exercise (students act), summary, references (only if requested).
+  (comparison), example (worked example), exercise (students act: a quick check or a short task), summary,
+  references (only if requested).
   Vary layouts and visuals; never use the same visual type on more than three consecutive slides."""
 
 WRITER_RULES = """Write each assigned slide so it proves its planned message, following its brief.
@@ -230,6 +236,10 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
 - The code field holds only real program code in a named programming language. Never draw charts, axes, intervals,
   grids or figures with text characters: use the chart, table or diagram fields, which render natively.
 - Worked examples show the actual numbers and each step. Exercises pose a concrete task students can do in minutes.
+- A quick check is an exercise slide whose points are the question, then three or four options written "a) ...",
+  and whose answer field names the right letter. The other options are plausible misconceptions, and the notes say
+  why the answer is right and each other option is wrong. The slide is shown again with the answer marked, so never
+  reveal it in the points. Leave answer empty on every other slide.
 - Summary slides restate the lecture's distinct takeaways, two to four of them.
 - Speaker notes (3-6 sentences): what to say, one question to ask the class, and a common misconception to address."""
 
@@ -237,10 +247,12 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
 SHORT_DECK = 12  # Slides. Up to this size the plan is written at low reasoning effort.
 CLAIM_LAYOUTS = {"content", "columns", "example"}  # Roles whose title states the slide's point.
 
-PLAN_IMAGES = """Pictures are available. Choose one or two slides where a picture teaches better than text: a
-real-world scene, a physical object, an experiment or a visual metaphor for the idea. Start the visual part of
-their brief with "Image:" followed by the scene. Never plan an image for numbers, formulas, code or processes,
-which belong in tables, equations, code or diagrams."""
+PLAN_IMAGES = """Pictures are available. Choose at most one or two slides where students must see a real thing to
+follow the point: the object, specimen, scan, apparatus or kind of input the slide reasons about (a crowd photo to
+count, a chest X-ray to classify, a street scene whose edges a filter finds). Start the visual part of their brief
+with "Image:" followed by that subject. Professors do not use decoration: never plan a picture of people at work,
+students, classrooms, desks or a metaphor, and never one for numbers, formulas, code or processes, which belong in
+tables, equations, code or diagrams. Planning no picture is better than planning a decorative one."""
 
 
 def images_allowed(request: GenerationRequest) -> bool:
@@ -367,6 +379,11 @@ def check_drafts(
                 f"Slide {index} draws a figure with text characters in its code field. Keep code for program code "
                 "and show the data with the chart, table or diagram fields."
             )
+        if draft.answer.strip() and not quiz_parts(draft):
+            issues.append(
+                f"Slide {index} has an answer but is not a quick check: use the exercise layout, put the question "
+                'then three or four "a) ..." options in points, and name the right letter in answer.'
+            )
         try:
             layout_slide(deck, draft, image_id=draft.image_asset or None)
         except (ValidationError, ValueError):
@@ -467,6 +484,8 @@ def sanitize_draft(deck: DeckSpec, draft: SlideDraft, context: Context, allow_im
     if text_art(draft):
         # A chart drawn in characters wraps into noise in a code box; the slide reads better without it.
         fields |= {"code": "", "language": ""}
+    if draft.answer.strip() and not quiz_parts(draft):
+        fields["answer"] = ""  # Without a question and options to mark, the slide stays a plain exercise.
     draft = draft.model_copy(update=fields)
     removable = [
         {"nodes": [], "edges": []},

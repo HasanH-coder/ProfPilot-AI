@@ -1,6 +1,7 @@
 """Deterministic academic layouts. Model output supplies content and diagram topology only."""
 
 import math
+import re
 from typing import Literal
 
 from pydantic import Field
@@ -51,6 +52,9 @@ class SlideDraft(Spec):
     image_prompt: str
     notes: str
     citations: list[DraftCitation]
+    # A quick check: on an exercise slide, points are the question then its options, and this names the right
+    # option ("b"). The slide is followed by a copy that reveals the answer. Empty on every other slide.
+    answer: str = ""
 
 
 class OutlineItem(Spec):
@@ -90,6 +94,20 @@ class GenerationRequest(Spec):
 
 
 KICKERS = {"example": "WORKED EXAMPLE", "exercise": "CHECK YOUR UNDERSTANDING", "summary": "KEY TAKEAWAYS"}
+OPTION = re.compile(r"^\(?([a-eA-E])[).:]\s+")
+
+
+def quiz_parts(draft: SlideDraft) -> tuple[str, list[str], int] | None:
+    """The question, its options without their letters, and the right option's index, for a quick-check slide."""
+    points = [point.strip() for point in draft.points if point.strip()]
+    key = draft.answer.strip().casefold().rstrip(").:").lstrip("(")
+    if draft.layout != "exercise" or not key or not 3 <= len(points) <= 5:
+        return None
+    question, options = points[0], [OPTION.sub("", option).strip() for option in points[1:]]
+    for index, option in enumerate(options):
+        if key in (chr(97 + index), option.casefold()):
+            return question, options, index
+    return None
 
 
 def tint(color: str, amount: float) -> str:
@@ -144,8 +162,11 @@ def table_height(rows: list[list[str]], width: float, size: float) -> float:
     return total
 
 
-def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=None, cards: bool = True) -> Slide:
-    """Role-aware deterministic layout. `cards` sets two to four short points as cards. Paired lectures turn it off."""
+def layout_slide(
+    deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=None, cards: bool = True, reveal: bool = False
+) -> Slide:
+    """Role-aware deterministic layout. `cards` sets two to four short points as cards. Paired lectures turn it off.
+    `reveal` marks a quick check's right option, for the slide that follows the question."""
     theme = deck.theme
     title = draft.title.strip()[:150]
     role = draft.layout
@@ -210,18 +231,47 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
             text_box(title, 0.66, 0.48, 12.0, 0.92, ceiling=theme.heading_size, floor=22, color=theme.accent, bold=True),
             Shape(**bounds(0.70, 1.46, 0.9, 0.06), shape="rect", style=Style(fill=theme.accent, stroke=theme.accent)),
         ]
-        if role in KICKERS:
+        quiz = quiz_parts(draft)
+        kicker = ("ANSWER" if reveal else "QUICK CHECK") if quiz else KICKERS.get(role)
+        if kicker:
             elements.append(
                 Text(
                     **bounds(0.70, 0.16, 6.0, 0.30),
-                    text=KICKERS[role],
+                    text=kicker,
                     style=Style(font=theme.font, size=14, bold=True, color=tint(theme.ink, 0.35)),
                 )
             )
         top, bottom = 1.78, 6.82
         text_size = theme.body_size if role != "references" else min(18, theme.body_size)
         card_role = role not in ("exercise", "references")
-        if points and not has_visual and cards and card_role and 2 <= len(points) <= 4 and max(map(len, points)) <= 140:
+        if quiz:
+            # The question, then one boxed row per option. The reveal copy fills and ticks the right one, the way
+            # professors show an answer on the slide after the question.
+            question, options, correct = quiz
+            width, gap = (5.45 if has_visual else 11.85), 0.22
+            elements.append(text_box(question, 0.72, top + 0.05, width, 1.30, ceiling=text_size + 2, floor=18, bold=True))
+            first = top + 1.60
+            row = min(0.85, (bottom - first - gap * (len(options) - 1)) / len(options))
+            labels = [f"{chr(97 + index)})  {option}" for index, option in enumerate(options)]
+            size = min(fit_size(label + "  ✓", width * sx - 0.3, row * sy - 0.1, text_size, 14) for label in labels)
+            for index, label in enumerate(labels):
+                right = reveal and index == correct
+                elements.append(
+                    Shape(
+                        **bounds(0.72, first + index * (row + gap), width, row),
+                        shape="rect",
+                        text=label + ("  ✓" if right else ""),
+                        style=Style(
+                            font=theme.font,
+                            size=size,
+                            color=theme.ink,
+                            bold=right,
+                            fill=tint(theme.accent, 0.86) if right else "#FFFFFF",
+                            stroke=theme.accent if right else tint(theme.ink, 0.75),
+                        ),
+                    )
+                )
+        elif points and not has_visual and cards and card_role and 2 <= len(points) <= 4 and max(map(len, points)) <= 140:
             # Short point sets read better as cards than as a bullet list.
             count, gap = len(points), 0.28
             columns = count if count != 4 else 2

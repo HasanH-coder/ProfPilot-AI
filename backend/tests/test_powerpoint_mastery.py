@@ -20,6 +20,7 @@ from app.powerpoint.layouts import (
     content_elements,
     fit_size,
     layout_slide,
+    quiz_parts,
     table_height,
     table_size,
     tint,
@@ -280,6 +281,86 @@ async def test_batches_are_written_in_parallel_and_saved_in_order(supabase, ai, 
     assert peak == 3
     titles = [f"Slide {index + 1} proves one idea" for index in range(15)]
     assert [slide.title for slide in (await get_deck(db, deck.id)).slides] == titles
+
+
+QUIZ = dict(
+    layout="exercise",
+    points=[
+        "Which metric counts the cases a screening test misses?",
+        "a) Precision",
+        "b) Recall",
+        "c) Accuracy",
+    ],
+    answer="b",
+    notes="Recall's denominator includes the false negatives: the missed cases.",
+)
+
+
+def test_a_quick_check_is_laid_out_as_options_and_revealed_on_the_next_slide():
+    question, options, correct = quiz_parts(draft("Screening check", **QUIZ))
+    assert (question[:5], options, correct) == ("Which", ["Precision", "Recall", "Accuracy"], 1)
+    assert quiz_parts(draft("Screening check", **QUIZ | {"answer": "Recall"}))[2] == 1
+    assert quiz_parts(draft("Screening check", **QUIZ | {"answer": "d"})) is None
+    assert quiz_parts(draft("Screening check", **QUIZ | {"layout": "content"})) is None
+
+    deck = DeckSpec(title="Metrics")
+    plain, shown = (layout_slide(deck, draft("Screening check", **QUIZ), reveal=reveal) for reveal in (False, True))
+    rows = [[obj for obj in slide.elements if isinstance(obj, Shape) and obj.text] for slide in (plain, shown)]
+    assert [row.text for row in rows[0]] == ["a)  Precision", "b)  Recall", "c)  Accuracy"]
+    assert rows[1][1].text == "b)  Recall  ✓" and rows[1][1].style.bold
+    assert not any(row.style.bold for row in rows[0]) and rows[1][0].style.fill == "#FFFFFF"
+    kickers = [next(obj.text for obj in slide.elements if isinstance(obj, Text) and obj.y < 0.3) for slide in (plain, shown)]
+    assert kickers == ["QUICK CHECK", "ANSWER"]
+    deck.slides = [plain, shown]
+    assert inspect_deck(DeckSpec.model_validate(deck.model_dump())) == []
+
+    # An answer the slide cannot show is sent back for repair, then dropped so the slide stays a plain exercise.
+    broken = draft("Screening check", **QUIZ | {"points": ["Explain recall in one sentence."]})
+    context = Context()
+    assert any("not a quick check" in issue for issue in check_drafts([broken], 1, deck, context, False, "q"))
+    assert not check_drafts([draft("Screening check", **QUIZ)], 1, deck, context, False, "q")
+    assert sanitize_draft(deck, broken, context, False, "q").answer == ""
+
+
+@pytest.mark.anyio
+async def test_a_generated_quick_check_is_followed_by_its_answer(supabase, ai, monkeypatch):
+    from app.powerpoint.jobs import JobRequest, PresentationJobs
+    from app.powerpoint.store import JOBS, create_deck, get_deck
+
+    async def writer(db, ai_, deck, request, profile, context, outline, items, offset):
+        return Batch(
+            slides=[
+                draft(item.title, **QUIZ) if offset + index == 3 else draft(item.title, points=[item.message])
+                for index, item in enumerate(items)
+            ]
+        )
+
+    ai.on(
+        "ppt_plan",
+        lambda _: Outline(
+            objectives=["Evaluate"],
+            items=[
+                OutlineItem(
+                    title=f"Slide {index + 1} proves one idea",
+                    objective="o",
+                    layout="title" if index == 0 else "exercise" if index == 3 else "content",
+                    message=f"Message {index + 1}",
+                )
+                for index in range(6)
+            ],
+        ),
+    )
+    monkeypatch.setattr("app.powerpoint.jobs.write_batch", writer)
+    monkeypatch.setattr(settings, "ppt_batch_size", 2)
+    db = supabase.connect(str(uuid4()))
+    deck = await create_deck(db, DeckSpec(title="Models"))
+    runner = PresentationJobs()
+    job = await runner.start(db, ai, deck.id, JobRequest(topic="Models", slide_count=6, quality_check=False))
+    await asyncio.wait_for(asyncio.gather(*runner.tasks.values()), timeout=90)
+    row = await db.select_one(JOBS, filters=[("id", "eq", job["id"])])
+    assert row["status"] == "complete", row
+    titles = [slide.title for slide in (await get_deck(db, deck.id)).slides]
+    assert titles[3] == titles[4] == "Slide 4 proves one idea" and len(titles) == 7
 
 
 def gamma_pptx() -> bytes:
