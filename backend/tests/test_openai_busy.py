@@ -21,9 +21,9 @@ def run(coroutine):
     return asyncio.run(coroutine)
 
 
-def rate_limited(message="Rate limit reached for requests", *, code=None, headers=None):
+def rate_limited(message="Rate limit reached for requests", *, code=None, headers=None, type=None):
     response = httpx2.Response(429, request=httpx2.Request("POST", URL), headers=headers or {})
-    return openai.RateLimitError(message, response=response, body={"code": code, "message": message})
+    return openai.RateLimitError(message, response=response, body={"code": code, "message": message, "type": type})
 
 
 def overloaded():
@@ -37,6 +37,7 @@ def rejected():
 
 
 QUOTA = "You exceeded your current quota, please check your plan and billing details."
+NO_CREDIT = "You have no credits remaining. Add credits to continue using the API."
 TOO_LARGE = "Request too large for gpt-6.1-sol in organization org-1 on tokens per min (TPM): Limit 30000, Requested 45678."
 
 
@@ -82,6 +83,10 @@ def test_a_service_still_busy_after_every_pause_is_reported_as_busy(pauses):
     ("error", "code"),
     [
         (rate_limited(QUOTA, code="insufficient_quota"), "ai_quota"),
+        # How OpenAI reports an empty balance now: its own code, with insufficient_quota only as the type.
+        (rate_limited(NO_CREDIT, code="credit_balance_exhausted", type="insufficient_quota"), "ai_quota"),
+        (rate_limited(NO_CREDIT, code="credit_balance_exhausted"), "ai_quota"),
+        (rate_limited(NO_CREDIT, type="insufficient_quota"), "ai_quota"),
         (rate_limited(TOO_LARGE, code="rate_limit_exceeded"), "ai_request_too_large"),
         (rejected(), "ai_bad_request"),
     ],
