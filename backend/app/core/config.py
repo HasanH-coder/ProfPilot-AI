@@ -51,7 +51,8 @@ class Settings(BaseSettings):
     openai_timeout_seconds: float = 600.0
     openai_max_retries: int = 2
 
-    ppt_text_model: str = ""
+    ppt_text_model: str = "gpt-6.3-astra"
+    ppt_operation_models: dict[str, str] = Field(default_factory=dict)
     ppt_vision_model: str = ""
     ppt_image_model: str = "gpt-image-2.6-sunburst"
     ppt_enable_image_generation: bool = True
@@ -63,7 +64,10 @@ class Settings(BaseSettings):
     ppt_max_qa_iterations: int = Field(default=1, ge=0, le=2)
     ppt_renderer_path: str = ""
     ppt_soffice: str = ""
-    ppt_pricing_json: str = ""
+    ppt_pricing_json: str = (
+        '{"gpt-6.3-astra":{"input":8,"cache_write":10,"cached_input":0.4,"output":40},'
+        '"gpt-6.1-sol":{"input":2,"cache_write":2.5,"cached_input":0.1,"output":10}}'
+    )
     # Optional Gamma backend. An empty key hides the option. Set the key in the server environment, never in git.
     gamma_api_key: str = ""
     gamma_api_url: str = "https://public-api.gamma.app/v1.0"

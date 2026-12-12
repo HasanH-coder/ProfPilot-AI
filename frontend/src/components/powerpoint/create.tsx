@@ -23,6 +23,14 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
   const [styleReference, setStyleReference] = useState<File>();
   const [busy, setBusy] = useState("");
   const [visuals, setVisuals] = useState("standard");
+  const [topic, setTopic] = useState("");
+  const [minutes, setMinutes] = useState("50");
+  const [slideOverride, setSlideOverride] = useState<string | null>(null);
+  const suggested = Math.max(4, Math.round(Number(minutes) / 2));
+  const requested = Number(topic.match(/(?<![\d–-])(\d{1,3})[ -]+slides?\b/i)?.[1]);
+  const suggestedSlides = visuals === "paired"
+    ? Math.min(32, 2 * Math.floor(options.max_slides / 2), 2 * Math.ceil(suggested / 2))
+    : Math.min(options.max_slides, requested || suggested);
   const [engine, setEngine] = useState("profpilot");
   const [error, setError] = useState("");
   const [created, setCreated] = useState<Deck | null>(null);
@@ -109,16 +117,19 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
         </div>
         {full && <>
           <div className="ppt-form-grid">
-            <Field label="Lecture topic"><Input name="topic" maxLength={600} placeholder="Defaults to the presentation title" /></Field>
+            <Field label="Lecture topic"><Input name="topic" value={topic} onChange={(event) => setTopic(event.target.value)} maxLength={600} placeholder="Defaults to the presentation title" /></Field>
             <Field label="Student level"><select name="level">
               <option>Undergraduate</option><option>Introductory</option><option>Advanced undergraduate</option><option>Graduate</option>
             </select></Field>
-            <Field label="Slide count"><Input type="number" name="slides" defaultValue={Math.min(12, options.max_slides)}
+            <Field label="Slide count" help={visuals === "paired" || engine === "gamma" ? undefined :
+              "The topic or duration suggests a count. You can change it. Answer reveals add slides."}>
+              <Input type="number" name="slides" value={slideOverride ?? suggestedSlides}
+              onChange={(event) => setSlideOverride(event.target.value)}
               min={visuals === "paired" ? 2 : 1} max={visuals === "paired" ? Math.min(32, options.max_slides) : options.max_slides} required /></Field>
-            <Field label="Lecture duration (minutes)"><Input type="number" name="duration" defaultValue={50} min={5} max={480} required /></Field>
+            <Field label="Lecture duration (minutes)"><Input type="number" name="duration" value={minutes} onChange={(event) => setMinutes(event.target.value)} min={5} max={480} required /></Field>
           </div>
           <Field label="Learning objectives"><Textarea name="objectives" maxLength={6000} placeholder="What should students be able to do after the lecture?" /></Field>
-          <Field label="Additional instructions"><Textarea name="instructions" maxLength={6000} placeholder="Include a worked example and a comparison of trade-offs." /></Field>
+          <Field label="Additional instructions"><Textarea name="instructions" maxLength={6000} placeholder="Use pages 12–30 only. Include a worked example." /></Field>
           <Field label="Speaker notes"><Input name="notes" maxLength={1000} defaultValue="Include teaching cues and discussion prompts." /></Field>
           <Field label="Presentation style instructions"><Input name="style" maxLength={1500} placeholder="e.g. Minimal text, detailed worked examples" /></Field>
           {sources.length > 0 && <fieldset className="ppt-inset space-y-2">
@@ -144,7 +155,9 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
           </div>
           {options.image_generation && <Field label="Lecture visuals" help={visuals === "paired"
             ? "Two slides per topic. One high-quality AI illustration and one editable diagram. Supports up to 32 slides."
-            : undefined}>
+            : visuals === "selective"
+              ? "ProfPilot can illustrate the topic and an example from the assigned material. Equations and charts stay separate."
+              : "Use charts, equations, diagrams and supplied images. Choose up to two AI images to generate new artwork."}>
             <select value={visuals} onChange={(event) => setVisuals(event.target.value)}>
               <option value="standard">Standard visuals</option>
               <option value="selective">Up to two AI images</option>
@@ -160,7 +173,7 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
             </select>
           </Field>}
           {options.image_generation && visuals !== "standard" && <Field label="Image generation instructions">
-            <Input name="image_instructions" maxLength={1000} placeholder="e.g. Cinematic lighting and specific, recognizable objects" />
+            <Input name="image_instructions" maxLength={1000} placeholder="e.g. Illustrate the two classes and the instrument used in the lecture" />
           </Field>}
         </>}
         <div className="flex flex-wrap items-center justify-between gap-3">

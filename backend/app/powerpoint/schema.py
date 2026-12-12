@@ -121,7 +121,7 @@ class Series(Spec):
 
 class Chart(ObjectSpec):
     type: Literal["chart"] = "chart"
-    chart: Literal["bar", "line", "pie"] = "bar"
+    chart: Literal["bar", "line", "pie", "threshold"] = "bar"
     categories: list[Title] = Field(min_length=1, max_length=40)
     series: list[Series] = Field(min_length=1, max_length=6)
 
@@ -129,6 +129,12 @@ class Chart(ObjectSpec):
     def series_matches(self):
         if any(len(series.values) != len(self.categories) for series in self.series):
             raise ValueError("Each series must have one value per category.")
+        if self.chart == "threshold" and (
+            len(self.series) != 2
+            or len(set(self.series[1].values)) != 1
+            or any(not 0 <= v <= 1 for series in self.series for v in series.values)
+        ):
+            raise ValueError("Threshold charts need probabilities and a constant cutoff, both between zero and one.")
         if self.chart == "pie" and (len(self.series) != 1 or min(self.series[0].values) < 0 or sum(self.series[0].values) <= 0):
             raise ValueError("Pie charts require one nonnegative series with a positive total.")
         return self

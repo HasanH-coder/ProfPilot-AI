@@ -35,7 +35,9 @@ def gamma_enabled() -> bool:
 
 def gamma_prompt(request: GenerationRequest, course: str, context: Context) -> str:
     """The lecture brief plus the selected source excerpts, which stay data rather than instructions."""
-    excerpts = json.loads(context.prompt(request.topic))["selected_source_excerpts"]
+    excerpts = json.loads(context.prompt(" ".join([request.topic, request.instructions, request.objectives])))[
+        "selected_source_excerpts"
+    ]
     material = "\n\n".join(f"[{row['location']}]\n{row['text']}" for row in excerpts)
     lines = [
         f"Create a {request.duration}-minute university lecture for {request.level} students.",

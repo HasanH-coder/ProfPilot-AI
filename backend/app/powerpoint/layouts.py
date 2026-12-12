@@ -55,6 +55,9 @@ class SlideDraft(Spec):
     # A quick check: on an exercise slide, points are the question then its options, and this names the right
     # option ("b"). The slide is followed by a copy that reveals the answer. Empty on every other slide.
     answer: str = ""
+    explanation: str = Field(default="", max_length=82)
+    focus: str = Field(default="", max_length=32)
+    plot: Literal["bar", "line", "sigmoid", "threshold"] = "bar"
 
 
 class OutlineItem(Spec):
@@ -75,10 +78,20 @@ class Batch(Spec):
     slides: list[SlideDraft]
 
 
+def suggested_count(values: dict) -> int:
+    if not values.get("paired_visuals", False):
+        count = re.search(r"(?<![\d–-])(\d{1,3})[ -]+slides?\b", values.get("topic", ""), re.I)
+        if count and 1 <= int(count[1]) <= 100:
+            return int(count[1])
+    planned = max(4, (values.get("duration", 50) + 1) // 2)
+    return min(32, planned + planned % 2) if values.get("paired_visuals", False) else min(100, planned)
+
+
 class GenerationRequest(Spec):
     topic: str = Field(min_length=1, max_length=600)
-    slide_count: int = Field(default=12, ge=1, le=100)
     duration: int = Field(default=50, ge=5, le=480)
+    paired_visuals: bool = False
+    slide_count: int = Field(default_factory=suggested_count, ge=1, le=100)
     level: str = Field(default="Undergraduate", max_length=120)
     objectives: Body = ""
     instructions: Body = ""
@@ -86,7 +99,6 @@ class GenerationRequest(Spec):
     notes: str = Field(default="Include teaching cues and examples.", max_length=1000)
     image_instructions: str = Field(default="", max_length=1000)
     allow_images: bool = False
-    paired_visuals: bool = False
     review_outline: bool = False
     personalize: bool = True
     quality_check: bool = True
@@ -118,10 +130,10 @@ def quiz_parts(draft: SlideDraft) -> tuple[str, list[str], int] | None:
         match[1].casefold() if (match := OPTION.match(option)) else chr(97 + index) for index, option in enumerate(options)
     ]
     options = [OPTION.sub("", option).strip() for option in options]
-    for index, option in enumerate(options):
-        if key in (letters[index], option.casefold()):
-            return question, options, index
-    return None
+    if len(set(letters)) != len(letters) or len(set(o.casefold() for o in options)) != len(options) or not all(options):
+        return None
+    matches = [i for i, option in enumerate(options) if key in (letters[i], option.casefold())]
+    return (question, options, matches[0]) if len(matches) == 1 else None
 
 
 def tint(color: str, amount: float) -> str:
@@ -225,7 +237,21 @@ def layout_slide(
 ) -> Slide:
     """Role-aware deterministic layout. `cards` sets two to four short points as cards. Paired lectures turn it off.
     `reveal` marks a quick check's right option, for the slide that follows the question."""
+    if draft.plot == "sigmoid" and not draft.series:
+        scores = list(range(-5, 6))
+        draft = draft.model_copy(
+            update={
+                "categories": [str(z) for z in scores],
+                "series": [Series(name="Probability by score z", values=[1 / (1 + math.exp(-z)) for z in scores])],
+            }
+        )
     theme = deck.theme
+    if cards and theme.name == "AUB Academic":
+        from app.powerpoint.lecture import compose
+
+        composed = compose(deck, draft, quiz_parts(draft), reveal, slide_id, image_id)
+        if composed is not None:
+            return composed
     title = draft.title.strip()[:150]
     role = draft.layout
     cover = role in ("title", "section")
@@ -234,6 +260,8 @@ def layout_slide(
     compact = body.model_copy(update={"size": min(17, body.size)})
     points = [point.strip() for point in draft.points if point.strip()]
     secondary = list(draft.secondary)
+    if draft.focus and not quiz_parts(draft) and draft.focus not in "\n".join(points):
+        points.insert(0, draft.focus)
     if cover:
         # A second point list on a cover is more subtitle, not a figure: set it with the subtitle in light type.
         points += [point.strip() for point in secondary if point.strip()]
@@ -549,9 +577,25 @@ def layout_slide(
                         update={"size": float(table_font), "align": "center" if short else "left", "stroke": theme.accent}
                     ),
                 )
-                obj.height = min(obj.height, table_height(payload, block["width"], table_font))
+                natural = table_height(payload, block["width"], table_font)
+                if not cover and not quiz and len(visual_types) == 1 and not formula_left and role != "exercise":
+                    # Leave space for students to read short rows. Keep both columns aligned in the content area.
+                    natural = max(natural, min(3.6, len(payload) * 0.78) * sy)
+                    if points and used < text_h:
+                        shift = max(0, (text_h - max(used, natural / sy)) / 2) * sy
+                        elements[-1].y += shift
+                        elements[-1].height -= shift
+                        obj.y += shift
+                        obj.height -= shift
+                obj.height = min(obj.height, natural)
             elif kind == "chart":
-                obj = Chart(**block, categories=draft.categories, series=payload, style=compact.model_copy(update={"size": 12}))
+                obj = Chart(
+                    **block,
+                    chart="line" if draft.plot == "sigmoid" else draft.plot,
+                    categories=draft.categories,
+                    series=payload,
+                    style=compact.model_copy(update={"size": 12}),
+                )
             else:
                 value = "\n".join(payload)[:2200]
                 size = fit_size(value, block["width"], block["height"], body.size, 16, bullets=True)

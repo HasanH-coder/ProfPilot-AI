@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
@@ -33,6 +34,7 @@ from app.powerpoint.layouts import (
 )
 from app.powerpoint.live import Progress, SlidePreview
 from app.powerpoint.schema import Body, Code, DeckSpec, Equation, Image, Preferences, Shape, Slide, Spec, Text
+from app.powerpoint.scope import restrict_pages
 from app.powerpoint.store import dump
 
 logger = logging.getLogger(__name__)
@@ -69,10 +71,12 @@ def configured_cost(model: str, metrics: dict) -> float | None:
         if metrics.get("images"):
             return round(metrics["images"] * max(0, float(rate["image"])), 6)
         cached = metrics.get("cached_input_tokens", 0)
-        prompt = max(0, metrics.get("input_tokens", 0) - cached)
+        written = metrics.get("cache_write_tokens", 0)
+        prompt = max(0, metrics.get("input_tokens", 0) - cached - written)
         return round(
             (
                 prompt * max(0, float(rate["input"]))
+                + written * max(0, float(rate.get("cache_write", rate["input"])))
                 + cached * max(0, float(rate.get("cached_input", rate["input"])))
                 + metrics.get("output_tokens", 0) * max(0, float(rate["output"]))
             )
@@ -81,6 +85,9 @@ def configured_cost(model: str, metrics: dict) -> float | None:
         )
     except (TypeError, KeyError, ValueError):
         return None
+
+
+current_job: ContextVar[str | None] = ContextVar("presentation_job", default=None)
 
 
 async def record_usage(db: Database, operation: str, model: str, start: float, success: bool, metrics: dict) -> None:
@@ -93,7 +100,7 @@ async def record_usage(db: Database, operation: str, model: str, start: float, s
                 "model": model,
                 "latency_ms": round((time.monotonic() - start) * 1000),
                 "success": success,
-                "metrics": {**metrics, "estimated_usd": configured_cost(model, metrics)},
+                "metrics": {**metrics, "job_id": current_job.get(), "estimated_usd": configured_cost(model, metrics)},
             },
             columns="id",
         )
@@ -101,12 +108,26 @@ async def record_usage(db: Database, operation: str, model: str, start: float, s
         logger.warning("Could not record presentation AI usage for %s", operation)
 
 
+def operation_model(operation: str) -> str:
+    # Image inputs do not turn slide writing into visual QA.
+    create = settings.ppt_text_model or settings.reasoning_model
+    models = {
+        "plan": create,
+        "full_generation": create,
+        "slide_generation": create,
+        "editing": create,
+        "visual_quality": settings.ppt_vision_model or settings.reasoning_model,
+        **settings.ppt_operation_models,
+    }
+    return models.get(operation) or settings.reasoning_model
+
+
 async def ask(
     db: Database, ai: TextProvider, *, operation: str, schema, input, instructions: str, vision=False, effort="low", **kwargs
 ):
     start = time.monotonic()
     usage = Usage()
-    model = (settings.ppt_vision_model if vision else settings.ppt_text_model) or settings.reasoning_model
+    model = operation_model(operation)
     success = False
     try:
         async with asyncio.timeout(360):
@@ -136,6 +157,7 @@ async def ask(
                 "input_tokens": usage.input_tokens,
                 "output_tokens": usage.output_tokens,
                 "cached_input_tokens": usage.cached_input_tokens,
+                "cache_write_tokens": usage.cache_write_tokens,
                 "calls": usage.calls,
                 "reasoning_tokens": usage.reasoning_tokens,
                 "model_calls": usage.model_calls,
@@ -230,6 +252,26 @@ PLAN_RULES = """Plan the lecture the way an expert teacher builds a deck: a narr
   Vary layouts and visuals; never use the same visual type on more than three consecutive slides."""
 
 WRITER_RULES = """Write each assigned slide so it proves its planned message, following its brief.
+- Write a connected lesson. Open with a problem students can actually solve by the end and return to that
+  problem with a concrete answer on the summary. Avoid thank-you fillers. Use the field focus for one short
+  central value or expression (for example 0.70 or 12 ms) with its interpretation in points. Keep it empty
+  when the slide has no central value. Never invent a statistic for visual impact.
+- Select plot="line" for values measured at regular intervals. For the standard logistic sigmoid choose
+  plot="sigmoid" with empty categories and series, and the renderer will compute the points for -5 to 5.
+  For a probability cutoff use plot="threshold", categories as short case names, first series probabilities
+  and second series the cutoff repeated for every case. Use only [0,1] values. For every other slide
+  use plot="bar" and leave categories and series empty unless comparing data. Never chart a lone percentage
+  against its complement. Use the same cases and order to show how changing one parameter affects the result.
+  A quick check can use a plot. Ask students to read a value from it. Keep choices short and distinct.
+  For a graph quiz with three choices give the reason in explanation (under 65 characters). Use an empty string elsewhere.
+  Use the source's own example, units and target labels. Do not substitute a different domain for visual appeal.
+  When images are authorized and planned, pair a topic-specific cover with a different image of the source's
+  input or apparatus on a worked example. Cite the relevant pages on each. Use under 95 characters of body copy
+  and a short title on photo slides. A cover needs no focus value. Keep charts and diagrams off the cover.
+  Conclude with the answer to the opening question. For a two-way decision give one short line per outcome.
+- Otherwise keep the cover typographic. Include the course and "Taught by" only when an instructor name was supplied.
+  Do not invent faculty names, endorsements or logos. Reuse the same example through successive stages of a
+  calculation. Cite each factual slide from its own source locations, including equations and tables.
 - Slide text is for the audience, not the speaker: at most four points of one line each (under 90 characters),
   phrased as complete, specific statements with concrete terms, numbers or examples from the sources. No filler
   ("It is important to note"), no repetition of the title, no points copied from other slides in the plan.
@@ -249,12 +291,13 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
 SHORT_DECK = 12  # Slides. Up to this size the plan is written at low reasoning effort.
 CLAIM_LAYOUTS = {"content", "columns", "example"}  # Roles whose title states the slide's point.
 
-PLAN_IMAGES = """Pictures are available. Choose at most one or two slides where students must see a real thing to
-follow the point: the object, specimen, scan, apparatus or kind of input the slide reasons about (a crowd photo to
-count, a chest X-ray to classify, a street scene whose edges a filter finds). Start the visual part of their brief
-with "Image:" followed by that subject. Professors do not use decoration: never plan a picture of people at work,
-students, classrooms, desks or a metaphor, and never one for numbers, formulas, code or processes, which belong in
-tables, equations, code or diagrams. Planning no picture is better than planning a decorative one."""
+PLAN_IMAGES = """Plan up to two distinct pictures grounded in the topic and evidence. Start the visual part
+of each such brief with "Image:" followed by the actual subject and what students should recognize. The cover
+may illustrate the core concept (e.g. two classes labeled 0 and 1 for binary classification). Prefer a second
+image showing the input, instrument or specimen in a specific example from the assigned pages. Never change
+the domain or invent a scenario to justify a photo. Never repeat the cover on the closing slide. Use a consistent
+photographic style with the main subject centered for a portrait crop. Avoid stock metaphors, people at desks,
+and fabricated evidence. Use editable plots and equations for exact information. Omit irrelevant pictures."""
 
 
 def images_allowed(request: GenerationRequest) -> bool:
@@ -308,12 +351,22 @@ def lenient(strict, hard):
     return validate
 
 
+def lecture_brief(request: GenerationRequest) -> str:
+    return "\n".join([request.topic, request.instructions, request.objectives])
+
+
 async def plan_lecture(
     db: Database, ai: TextProvider, deck: DeckSpec, request: GenerationRequest, profile: Preferences, context: Context
 ) -> Outline:
     instructions = f"Plan exactly {request.slide_count} slides with objectives, progressive topics and varied layouts."
     if not request.paired_visuals:
         instructions += "\n" + PLAN_RULES
+        instructions += (
+            f"\nPlan at most {settings.ppt_max_slides - request.slide_count} multiple-choice checks. "
+            "Each needs one extra reveal outside the plan. At the limit use open discussion instead. "
+            "Use progressive worked examples, holding the data fixed as each slide shows the next step. "
+            "When requested, use an unillustrated final section titled Thank you after the summary."
+        )
         if images_allowed(request):
             instructions += "\n" + PLAN_IMAGES
     if request.paired_visuals:
@@ -328,7 +381,7 @@ async def plan_lecture(
         operation="plan",
         schema=Outline,
         input=f"Course: {deck.course}\nRequirements: {request.model_dump_json()}\nProfessor profile: {profile_text(profile)}\n"
-        f"Source data: {context.prompt(request.topic)}",
+        f"Source data: {context.prompt(lecture_brief(request))}",
         instructions=instructions,
         max_output_tokens=12000,
         # Deeper planning pays off when a long lecture needs structure; a short deck keeps the faster setting.
@@ -410,7 +463,7 @@ async def write_batch(
     items: list[OutlineItem],
     offset: int,
 ) -> Batch:
-    query = request.topic + " " + " ".join(item.title + " " + item.objective for item in items)
+    query = lecture_brief(request) + " " + " ".join(f"{i.title} {i.objective} {i.brief}" for i in items)
     use_images = images_allowed(request)
     plan = [
         {"slide": number, "title": item.title, "message": item.message} if item.message else item.title
@@ -489,11 +542,29 @@ def sanitize_draft(deck: DeckSpec, draft: SlideDraft, context: Context, allow_im
         "image_asset": draft.image_asset if draft.image_asset in assets else "",
         "image_prompt": draft.image_prompt if allow_images else "",
     }
+    if draft.plot == "sigmoid":
+        fields.update(series=[], categories=[])
     if text_art(draft):
         # A chart drawn in characters wraps into noise in a code box; the slide reads better without it.
         fields |= {"code": "", "language": ""}
     if draft.answer.strip() and not quiz_parts(draft):
         fields["answer"] = ""  # Without a question and options to mark, the slide stays a plain exercise.
+    if draft.layout == "title" and deck.theme.name == "AUB Academic":
+        # A cited cover may depict the lecture subject without inventing a headline number.
+        illustrated = bool(draft.focus or fields["citations"])
+        fields.update(
+            nodes=[],
+            edges=[],
+            series=[],
+            categories=[],
+            table=[],
+            latex="",
+            code="",
+            language="",
+            image_asset=fields["image_asset"] if illustrated else "",
+            image_prompt=draft.image_prompt if allow_images and illustrated and not fields["image_asset"] else "",
+            plot="bar",
+        )
     draft = draft.model_copy(update=fields)
     removable = [
         {"nodes": [], "edges": []},
@@ -646,6 +717,8 @@ async def propose(
     *,
     progress: Progress | None = None,
 ) -> tuple[str, list[dict]]:
+    if context.excerpts:
+        restrict_pages(context, request.prompt)
     selection = targets(deck, request)
     preview = (
         SlidePreview(deck, selection, request.scope, request.element_id, progress) if progress and len(selection) <= 1 else None

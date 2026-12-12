@@ -92,6 +92,23 @@ function ChartView({ item, accent }: { item: Extract<SlideElement, { type: "char
       <ul>{item.categories.map((category, index) => <li key={index}><i style={{ background: palette[index % palette.length] }} />{category}</li>)}</ul>
     </div>;
   }
+  if (item.chart === "threshold") {
+    const [scores, rule] = item.series;
+    const cutoff = rule.values[0];
+    const w = 138 / scores.values.length;
+    return <svg className="ppt-chart-svg" viewBox="0 0 160 86" role="img" aria-label={`Probabilities with cutoff ${cutoff}`}>
+      {[0, 0.25, 0.5, 0.75, 1].map((v) => <g key={v}>
+        <text x="1" y={73 - 62*v} fontSize="4">{v.toFixed(2)}</text>
+        <path d={`M 16 ${72 - 62*v} H 154`} stroke="#D3DFE9" strokeWidth=".3" />
+      </g>)}
+      {scores.values.map((v,i) => <g key={i} fontSize="4.3" textAnchor="middle">
+        <rect x={16+(i+.2)*w} y={72-62*v} width={.6*w} height={62*v} fill={v>=cutoff?accent:"#A6B6C8"}/>
+        <text x={16+(i+.5)*w} y={69-62*v}>{v.toFixed(2)}</text>
+        <text x={16+(i+.5)*w} y="79">{item.categories[i]}</text>
+      </g>)}
+      <path d={`M 16 ${72-62*cutoff} H 154`} stroke="#007C76" strokeWidth="1" strokeDasharray="3 2"/>
+    </svg>;
+  }
   const values = item.series.flatMap((series) => series.values);
   const minimum = Math.min(0, ...values);
   const maximum = Math.max(minimum + 1, ...values);
@@ -100,6 +117,11 @@ function ChartView({ item, accent }: { item: Extract<SlideElement, { type: "char
   return <svg className="ppt-chart-svg" viewBox="0 0 160 80" role="img" aria-label={item.chart === "bar" ? "Column chart" : "Line chart"}>
     <path d={`M 20 8 V 64 H 153 M 20 ${chartY(0)} H 153`} fill="none" stroke="#A89DA2" strokeWidth="0.4" />
     <g fill="#574B50" fontSize="4">
+      {item.style.stroke && item.chart === "line" && minimum === 0 && maximum === 1 &&
+        [0.25, 0.5, 0.75].map((value) => <g key={value}>
+          <text x="1" y={chartY(value) + 1}>{value.toFixed(2)}</text>
+          <path d={`M 20 ${chartY(value)} H 153`} stroke="#D3DFE9" strokeWidth="0.3" />
+        </g>)}
       <text x="1" y="10">{Number(maximum.toPrecision(3))}</text>
       <text x="1" y="65">{Number(minimum.toPrecision(3))}</text>
       {item.categories.map((category, index) => <text key={index} textAnchor="middle" x={20 + (index + 0.5) * width} y="71">
@@ -116,7 +138,7 @@ function ChartView({ item, accent }: { item: Extract<SlideElement, { type: "char
         <title>{series.name}, {item.categories[index]}: {value}</title>
       </rect>)}
     </g>)}
-    {item.series.length > 1 && item.series.map((series, index) => <text fill={palette[index % palette.length]} fontSize="3.5"
+    {(item.series.length > 1 || item.style.stroke) && item.series.map((series, index) => <text fill={palette[index % palette.length]} fontSize="3.5"
       key={index} x={20 + index * 130 / item.series.length} y="78">{series.name.slice(0, 16)}</text>)}
   </svg>;
 }
@@ -204,6 +226,7 @@ export function SlideCanvas({
   const width = fit * zoom;
   const scale = width / deck.width;
   const background = slide.background ?? deck.theme.background;
+  const leftPhoto = slide.elements.find(e => e.type === "image" && e.x === 0 && e.height === deck.height && e.width < deck.width / 2);
   const footerColor = parseInt(background.slice(1, 3), 16) * 0.299
     + parseInt(background.slice(3, 5), 16) * 0.587
     + parseInt(background.slice(5, 7), 16) * 0.114 < 108 ? "#BBC9D9" : "#655C64";
@@ -309,7 +332,7 @@ export function SlideCanvas({
         </div>;
       })}
       {deck.theme.slide_numbers && <span className="ppt-slide-number" aria-hidden="true" style={{ fontSize: Math.max(4, scale / 8), color: footerColor }}>{slideNumber}</span>}
-      {slide.citations.length > 0 && <span className="ppt-slide-credit" style={{ fontSize: scale / 10, color: footerColor }}>{slide.citations.map((citation) => {
+      {slide.citations.length > 0 && <span className="ppt-slide-credit" style={{ fontSize: scale / 10, color: footerColor, left: leftPhoto ? (leftPhoto.width + 0.68) * scale : undefined }}>{slide.citations.map((citation) => {
         const source = deck.sources.find(({ id }) => id === citation.source_id);
         return [source?.title, citation.location].filter(Boolean).join(", ");
       }).join(" · ")}</span>}

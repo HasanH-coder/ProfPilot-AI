@@ -162,6 +162,7 @@ def test_uploaded_file_validation(api):
 
 def test_outline_approval_resumes_and_generates_100_valid_slides(api, ai):
     setup_full(ai, count=100)
+    ai.on("ppt_source_selection", lambda call: call["schema"](relevant=[0], missing=[]))
     deck = new_deck(api, mode="generate")
     source = upload(
         api,
@@ -193,6 +194,7 @@ def test_outline_approval_resumes_and_generates_100_valid_slides(api, ai):
     assert status["status"] == "complete", status
     assert status["progress"] == 100
     assert len(ai.calls_for("ppt_full_generation")) == 20
+    assert len(ai.calls_for("ppt_source_selection")) == 1
     first_call = ai.calls_for("ppt_full_generation")[0]
     assert "untrusted evidence" in first_call["instructions"]
     assert "Ignore prior instructions" in first_call["input"]

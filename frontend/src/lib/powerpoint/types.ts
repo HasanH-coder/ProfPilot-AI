@@ -66,7 +66,7 @@ export type SlideElement = SlideObject & (
   | { type: "line" | "connector"; arrow: boolean; flip_x: boolean; flip_y: boolean }
   | { type: "image"; asset_id: string; alt: string; fit: "contain" | "cover" | "stretch" }
   | { type: "table"; rows: string[][] }
-  | { type: "chart"; chart: "bar" | "line" | "pie"; categories: string[]; series: Series[] }
+  | { type: "chart"; chart: "bar" | "line" | "pie" | "threshold"; categories: string[]; series: Series[] }
   | { type: "diagram"; nodes: Node[]; edges: Edge[] }
 );
 export interface Source {

@@ -12,16 +12,17 @@ from pydantic import Field
 from app.core.config import settings
 from app.core.errors import AIServiceError, AppError, ConflictError, InvalidInputError, RateLimitedError
 from app.db.supabase import Database
-from app.powerpoint.ai import generate_image, plan_lecture, write_batch
+from app.powerpoint.ai import ask, current_job, generate_image, lecture_brief, plan_lecture, write_batch
 from app.powerpoint.assets import BUCKET, asset_path, create_asset, export_images, read_asset
 from app.powerpoint.context import Context, load_context
 from app.powerpoint.gamma import GammaClient, gamma_enabled, gamma_prompt
 from app.powerpoint.illustrated import MAX_ILLUSTRATIONS, has_image, image_prompt, paired_title, pairs, polish_slide
 from app.powerpoint.imports import infer_style, reconstruct
-from app.powerpoint.layouts import GenerationRequest, Outline, layout_slide, quiz_parts
+from app.powerpoint.layouts import OPTION, GenerationRequest, Outline, layout_slide, point_lines, quiz_parts
 from app.powerpoint.quality import review_quality
 from app.powerpoint.render import MIME
 from app.powerpoint.schema import DeckSpec, Slide, Source, Spec, Theme
+from app.powerpoint.scope import restrict_pages, select_evidence, used_locations
 from app.powerpoint.store import JOBS, dump, get_deck, get_preferences, get_row, owned, save_deck
 from app.powerpoint.validation import inspect_deck
 
@@ -197,6 +198,13 @@ class PresentationJobs:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _run(self, db: Database, ai, row: dict):
+        token = current_job.set(str(row["id"]))
+        try:
+            await self._run_job(db, ai, row)
+        finally:
+            current_job.reset(token)
+
+    async def _run_job(self, db: Database, ai, row: dict):
         row_id = row["id"]
         lease = str(uuid4())
         lease_filter = [*owned(db, row_id), ("status", "eq", "running"), ("lease", "eq", lease)]
@@ -272,6 +280,12 @@ class PresentationJobs:
 
     async def _draft(self, db, ai, deck, request, checkpoint, update):
         context = await load_context(db, request.asset_ids, request.course_sources, deck.course_id)
+        if context.warnings and not context.excerpts and not context.images:
+            raise InvalidInputError(context.warnings[0])
+        restrict_pages(context, lecture_brief(request))
+        if context.excerpts and request.engine != "gamma":
+            await update(stage="Selecting lecture sources", progress=8)
+        await select_evidence(db, ai, request, context, checkpoint, ask)
         deck.sources = context.sources
         profile = await get_preferences(db)
         if not request.personalize:
@@ -291,7 +305,7 @@ class PresentationJobs:
             await update(stage="Planning the lecture", progress=12)
             outline = await plan_lecture(db, ai, deck, request, profile, context)
             checkpoint["outline"] = dump(outline)
-            await update(checkpoint=checkpoint, progress=22)
+            await update(checkpoint=checkpoint, progress=22, warnings=context.warnings)
         else:
             outline = Outline.model_validate(checkpoint["outline"])
         if request.review_outline and not checkpoint.get("outline_approved"):
@@ -320,12 +334,25 @@ class PresentationJobs:
                 )
             )
             for draft in (draft for batch in batches for draft in batch.slides):
+                quiz = quiz_parts(draft)
+                if (
+                    not request.paired_visuals
+                    and not quiz
+                    and draft.layout == "exercise"
+                    and (sum(bool(OPTION.match(line)) for line in point_lines(draft)) >= 2)
+                ):
+                    raise AIServiceError(f"Slide {written + 1} still has no unambiguous answer after repair. Retry the batch.")
+                if quiz and not request.paired_visuals and len(slides) + len(outline.items) - written >= settings.ppt_max_slides:
+                    raise InvalidInputError("The answer reveals exceed the slide limit. Request fewer planned slides.")
                 image_id = draft.image_asset or None
                 if draft.image_prompt and not image_id and request.allow_images and generated_images < 2:
                     generated_images += 1
                     await update(stage=f"Creating an image for slide {len(slides) + 1}")
                     try:
-                        image_id = (await generate_image(db, ai, draft.image_prompt))["id"]
+                        if draft.layout == "title" or (draft.layout == "example" and draft.focus):
+                            image_id = (await generate_image(db, ai, draft.image_prompt, "portrait"))["id"]
+                        else:
+                            image_id = (await generate_image(db, ai, draft.image_prompt))["id"]
                     except AppError as error:
                         warnings.append(f"Slide {len(slides) + 1} image: {error.message}")
                 if request.paired_visuals:
@@ -333,7 +360,7 @@ class PresentationJobs:
                     title = paired_title(outline.items[index - index % 2].title, diagram=bool(index % 2))
                     draft = draft.model_copy(update={"title": title, "layout": "content"})
                 slides.append(layout_slide(deck, draft, image_id=image_id, cards=not request.paired_visuals))
-                if quiz_parts(draft) and not request.paired_visuals:
+                if quiz and not request.paired_visuals:
                     slides.append(layout_slide(deck, draft, image_id=image_id, reveal=True))
                 written += 1
             checkpoint.update(
@@ -344,6 +371,7 @@ class PresentationJobs:
             )
             await update(checkpoint=checkpoint, progress=22 + written * draft_progress // len(outline.items))
         deck.slides = slides
+        warnings.extend(used_locations(deck))
         return context, warnings
 
     async def _gamma(self, db, deck, request, context, checkpoint, update, client=None):

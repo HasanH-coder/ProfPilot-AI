@@ -56,17 +56,21 @@ function DataEdit({ element, patch }: { element: Extract<SlideElement, { type: "
     </div>
   </div>;
   if (element.type === "chart") {
+    const validCutoff = (rows: typeof element.series) => rows.length === 2 &&
+      new Set(rows[1].values).size === 1 && rows.every(row => row.values.every(v => v >= 0 && v <= 1));
+    const cutoffError = "Use two rows of values between 0 and 1. Repeat one cutoff across the second row.";
     const chartData = [element.categories.join(" | "), ...element.series.map((series) => [series.name, ...series.values].join(" | "))].join("\n");
     return <div className="space-y-2">
       <Problem message={error} />
       <Field label="Chart type"><select value={element.chart} onChange={(event) => {
         const chart = event.target.value as typeof element.chart;
+        if (chart === "threshold" && !validCutoff(element.series)) { setError(cutoffError); return; }
         if (chart === "pie" && (element.series.length !== 1 || element.series[0].values.some((v) => v < 0) || !element.series[0].values.some((v) => v > 0))) {
           setError("Pie charts need one nonnegative series with a positive total.");
           return;
         }
         setError(""); patch((item) => item.type === "chart" ? { ...item, chart } : item);
-      }}><option value="bar">Column</option><option value="line">Line</option><option value="pie">Pie</option></select></Field>
+      }}><option value="bar">Column</option><option value="line">Line</option><option value="pie">Pie</option><option value="threshold">Probability and cutoff</option></select></Field>
       <EditableText label="Chart data" max={12000} value={chartData} change={(value) => {
         const lines = value.trim().split("\n").map((line) => line.split("|").map((token) => token.trim()));
         const [categories, ...rows] = lines;
@@ -77,6 +81,7 @@ function DataEdit({ element, patch }: { element: Extract<SlideElement, { type: "
           return;
         }
         const series = rows.map(([name, ...data]) => ({ name, values: data.map(Number) }));
+        if (element.chart === "threshold" && !validCutoff(series)) { setError(cutoffError); return; }
         if (element.chart === "pie" && (series.length !== 1 || series[0].values.some((v) => v < 0) || !series[0].values.some((v) => v > 0))) {
           setError("Pie charts need one nonnegative series with a positive total.");
           return;
