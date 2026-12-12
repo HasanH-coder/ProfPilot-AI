@@ -10,9 +10,13 @@ import hashlib
 import io
 import math
 import re
+import threading
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+
+# PDFium isn't thread-safe: one document at a time, although the requests that use it run concurrently.
+PDFIUM_LOCK = threading.Lock()
 
 PDF = "application/pdf"
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -129,6 +133,42 @@ def normalize_text(text: str) -> str:
     return text.strip()
 
 
+def pdfium_texts(data: bytes, count: int) -> list[str] | None:
+    """Every page's text from PDFium, or None when it can't read the file the way pypdf did.
+
+    PDFium spaces words by where they sit on the page. pypdf joins words that a slide sets in a
+    different font ("Clusteringis", "thenearest centroid", "clustersKand"), which garbles the very
+    terms a lecture bolds."""
+    import pypdfium2 as pdfium
+
+    try:
+        with PDFIUM_LOCK:
+            document = pdfium.PdfDocument(data)
+            try:
+                if len(document) != count:
+                    return None
+                texts = []
+                for index in range(count):
+                    page = document[index]
+                    textpage = page.get_textpage()
+                    try:
+                        texts.append(textpage.get_text_range())
+                    finally:
+                        textpage.close()
+                        page.close()
+            finally:
+                document.close()
+    except Exception:  # pypdf reads it instead
+        return None
+    return [clean_pdfium(text) for text in texts]
+
+
+def clean_pdfium(text: str) -> str:
+    # U+FFFE marks where PDFium broke a word with a soft hyphen ("Eu￾clidean"), so the parts are joined.
+    # Control characters are glyph numbers from a font without a character map: never words.
+    return re.sub("[\x01-\x08\x0b\x0c\x0e-\x1f]", "", re.sub("￾(?:\r?\n)?", "", text))
+
+
 def parse_pdf(data: bytes) -> ParsedDocument:
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
@@ -154,11 +194,14 @@ def parse_pdf(data: bytes) -> ParsedDocument:
     pictures = [_pdf_pictures(page, number, keys) for number, page in enumerate(pages, start=1)]
     template = _template_keys(pictures)
     seen: set[object] = set()
+    spaced = pdfium_texts(data, len(pages)) if pages else None
     for number, page in enumerate(pages, start=1):
-        try:
-            text = normalize_text(page.extract_text() or "")
-        except Exception:  # a single unreadable page shouldn't sink the document
-            text = ""
+        text = normalize_text(spaced[number - 1]) if spaced else ""
+        if not text:
+            try:
+                text = normalize_text(page.extract_text() or "")
+            except Exception:  # a single unreadable page shouldn't sink the document
+                text = ""
         page_texts[number] = text
         worth = _worth_reading(number, text, len(pages))
         content = _content_pictures(pictures[number - 1], text, template, seen) if worth else []
