@@ -357,21 +357,40 @@ def layout_slide(
             )
         top, bottom = (1.50, 6.95) if panel else (2.45 if kicker else 2.30, 6.95)
         if quiz:
-            # The question, then one boxed row per option. The reveal copy fills and ticks the right one, the way
+            # The question, any table or figure it refers to, then one boxed option each. Students read the
+            # evidence before the choices, so a visual sits above the options at full width, never beside them,
+            # and the options then share a grid. The reveal copy fills and ticks the right one, the way
             # professors show an answer on the slide after the question.
             question, options, correct = quiz
-            width, gap = (5.45 if has_visual else 11.85), 0.22
+            gap, y = 0.22, top + 0.05
             if question:
-                elements.append(text_box(question, 0.72, top + 0.05, width, 1.30, ceiling=text_size + 2, floor=18, bold=True))
-            first = top + (1.60 if question else 0.15)
-            row = min(0.85, (bottom - first - gap * (len(options) - 1)) / len(options))
+                question_h = 0.95 if has_visual else 1.30
+                elements.append(text_box(question, 0.72, y, 11.85, question_h, ceiling=text_size + 2, floor=18, bold=True))
+                y += question_h + 0.10
+            columns = (3 if len(options) == 3 else 2) if has_visual else 1
+            rows = math.ceil(len(options) / columns)
+            if has_visual:
+                # Leave each row of options at least 0.65 in; the table gets its natural height up to that.
+                most = bottom - y - 0.25 - rows * 0.65 - gap * (rows - 1)
+                if draft.table:
+                    columns_in_table = max(len(row) for row in draft.table)
+                    quiz_visual_w = min(11.85, 2.4 * columns_in_table)
+                    want = table_height(draft.table, quiz_visual_w * sx, compact.size) / sy
+                else:
+                    quiz_visual_w, want = 11.85, 1.9
+                quiz_visual = (y, max(0.8, min(want, most)), quiz_visual_w)
+                y += quiz_visual[1] + 0.25
+            first = y + (0.10 if not has_visual and not question else 0)
+            row = min(0.85, (bottom - first - gap * (rows - 1)) / rows)
+            width = (11.85 - gap * (columns - 1)) / columns
             labels = [f"{chr(97 + index)})  {option}" for index, option in enumerate(options)]
             size = min(fit_size(label + "  ✓", width * sx - 0.3, row * sy - 0.1, text_size, 14) for label in labels)
             for index, label in enumerate(labels):
                 right = reveal and index == correct
+                column, line = index % columns, index // columns
                 elements.append(
                     Shape(
-                        **bounds(0.72, first + index * (row + gap), width, row),
+                        **bounds(0.72 + column * (width + gap), first + line * (row + gap), width, row),
                         shape="rect",
                         text=label + ("  ✓" if right else ""),
                         style=Style(
@@ -448,6 +467,9 @@ def layout_slide(
                     elements.append(text_box(value, 0.72, top + 0.05, width, text_h, ceiling=text_size, floor=14, bullets=True))
         x, width = (6.52, 6.10) if points else (0.75, 11.85)
         content_y, content_h = top + 0.05, bottom - top - 0.05
+        if quiz and has_visual:
+            content_y, content_h, width = quiz_visual
+            x = 0.72 + (11.85 - width) / 2
     visual_types = [
         (kind, payload)
         for kind, payload in [

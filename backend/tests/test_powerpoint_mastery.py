@@ -27,7 +27,7 @@ from app.powerpoint.layouts import (
     table_size,
     tint,
 )
-from app.powerpoint.schema import DeckSpec, Shape, Text
+from app.powerpoint.schema import DeckSpec, Shape, Table, Text
 from app.powerpoint.validation import inspect_deck
 from tests.powerpoint_samples import draft
 
@@ -369,6 +369,20 @@ def test_a_quick_check_is_laid_out_as_options_and_revealed_on_the_next_slide():
     rows = [obj.text for obj in shown.elements if isinstance(obj, Shape) and obj.text]
     assert rows[0].startswith("a)  The models") and rows[2].endswith("✓")
     assert not any(isinstance(obj, Text) and obj.text.startswith("a)") for obj in shown.elements)
+
+    # The evidence goes above the options at full width, centered, and the options share a two-column grid.
+    rows = [["Model", "Accuracy", "Approximate 95% CI"], ["A", "88%", "[85.2%, 90.9%]"], ["B", "84%", "[80.8%, 87.2%]"]]
+    evidence = titled.model_copy(update={"points": titled.points + ["d) The intervals hold 95% of predictions."]})
+    for reveal in (False, True):
+        slide = layout_slide(deck, evidence.model_copy(update={"table": rows}), reveal=reveal)
+        table = next(obj for obj in slide.elements if isinstance(obj, Table))
+        boxes = [obj for obj in slide.elements if isinstance(obj, Shape) and obj.text]
+        assert all(box.y >= table.y + table.height for box in boxes)
+        assert abs((table.x + table.width / 2) - (0.72 + 11.85 / 2)) < 0.01
+        second = 0.72 + (11.85 - 0.22) / 2 + 0.22
+        assert sorted({round(box.x, 3) for box in boxes}) == [0.72, round(second, 3)] and len({box.y for box in boxes}) == 2
+        deck.slides = [slide]
+        assert inspect_deck(DeckSpec.model_validate(deck.model_dump())) == []
 
 
 def test_a_long_formula_moves_under_short_points_instead_of_shrinking_beside_a_table():
