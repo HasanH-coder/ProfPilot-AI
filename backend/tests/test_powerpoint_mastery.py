@@ -348,9 +348,27 @@ def test_a_quick_check_is_laid_out_as_options_and_revealed_on_the_next_slide():
     assert any("not a quick check" in issue for issue in check_drafts([broken], 1, deck, context, False, "q"))
     assert not check_drafts([draft("Screening check", **QUIZ)], 1, deck, context, False, "q")
     assert sanitize_draft(deck, broken, context, False, "q").answer == ""
-    # Options with no answer would leave the question unrevealed.
+    # Options with no answer would leave the question unrevealed, even when packed into one point.
     unanswered = draft("Screening check", **QUIZ | {"answer": ""})
-    assert any("without an answer" in issue for issue in check_drafts([unanswered], 1, deck, context, False, "q"))
+    packed = draft("Screening check", **QUIZ | {"answer": "", "points": ["\n".join(QUIZ["points"])]})
+    for item in (unanswered, packed):
+        assert any("without an answer" in issue for issue in check_drafts([item], 1, deck, context, False, "q"))
+    assert quiz_parts(draft("Screening check", **QUIZ | {"points": ["\n".join(QUIZ["points"])]}))[2] == 1
+
+    # Test deck 4: the title asked the question and the points were all options. Option a) is not the question,
+    # and the answer follows each option's own letter, so the reveal ticks the right one.
+    titled = draft(
+        "Quick check: Does overlap establish equality?",
+        layout="exercise",
+        points=["a) The models are equally accurate.", "b) A is better because 88 > 84.", "c) The gap needs a test."],
+        answer="c",
+    )
+    question, options, correct = quiz_parts(titled)
+    assert (question, options[correct]) == ("", "The gap needs a test.")
+    shown = layout_slide(deck, titled, reveal=True)
+    rows = [obj.text for obj in shown.elements if isinstance(obj, Shape) and obj.text]
+    assert rows[0].startswith("a)  The models") and rows[2].endswith("✓")
+    assert not any(isinstance(obj, Text) and obj.text.startswith("a)") for obj in shown.elements)
 
 
 def test_a_long_formula_moves_under_short_points_instead_of_shrinking_beside_a_table():

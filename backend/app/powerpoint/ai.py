@@ -28,6 +28,7 @@ from app.powerpoint.layouts import (
     SlideDraft,
     content_elements,
     layout_slide,
+    point_lines,
     quiz_parts,
 )
 from app.powerpoint.live import Progress, SlidePreview
@@ -385,7 +386,7 @@ def check_drafts(
                 f"Slide {index} has an answer but is not a quick check: use the exercise layout, put the question "
                 'then three or four "a) ..." options in points, and name the right letter in answer.'
             )
-        lettered = sum(bool(OPTION.match(point.strip())) for point in draft.points)
+        lettered = sum(bool(OPTION.match(line)) for line in point_lines(draft))
         if draft.layout == "exercise" and lettered >= 2 and not draft.answer.strip():
             issues.append(
                 f"Slide {index} lists lettered options without an answer: name the right letter in answer so the "

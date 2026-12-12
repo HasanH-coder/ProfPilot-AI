@@ -97,15 +97,29 @@ KICKERS = {"example": "WORKED EXAMPLE", "exercise": "CHECK YOUR UNDERSTANDING", 
 OPTION = re.compile(r"^\(?([a-eA-E])[).:]\s+")
 
 
+def point_lines(draft: SlideDraft) -> list[str]:
+    """The slide's points one per line: a model sometimes packs a question and its options into one point."""
+    return [line.strip() for point in draft.points for line in point.splitlines() if line.strip()]
+
+
 def quiz_parts(draft: SlideDraft) -> tuple[str, list[str], int] | None:
-    """The question, its options without their letters, and the right option's index, for a quick-check slide."""
-    points = [point.strip() for point in draft.points if point.strip()]
+    """The question, its options without their letters, and the right option's index, for a quick-check slide.
+
+    The question is the first line, unless every line is a lettered option: then the title asks it and the
+    question is empty. The answer is matched by each option's own letter, so a missing line cannot shift it."""
+    lines = point_lines(draft)
     key = draft.answer.strip().casefold().rstrip(").:").lstrip("(")
-    if draft.layout != "exercise" or not key or not 3 <= len(points) <= 5:
+    if draft.layout != "exercise" or not key or not lines:
         return None
-    question, options = points[0], [OPTION.sub("", option).strip() for option in points[1:]]
+    question, options = ("", lines) if OPTION.match(lines[0]) else (lines[0], lines[1:])
+    if not 2 <= len(options) <= 5:
+        return None
+    letters = [
+        match[1].casefold() if (match := OPTION.match(option)) else chr(97 + index) for index, option in enumerate(options)
+    ]
+    options = [OPTION.sub("", option).strip() for option in options]
     for index, option in enumerate(options):
-        if key in (chr(97 + index), option.casefold()):
+        if key in (letters[index], option.casefold()):
             return question, options, index
     return None
 
@@ -347,8 +361,9 @@ def layout_slide(
             # professors show an answer on the slide after the question.
             question, options, correct = quiz
             width, gap = (5.45 if has_visual else 11.85), 0.22
-            elements.append(text_box(question, 0.72, top + 0.05, width, 1.30, ceiling=text_size + 2, floor=18, bold=True))
-            first = top + 1.60
+            if question:
+                elements.append(text_box(question, 0.72, top + 0.05, width, 1.30, ceiling=text_size + 2, floor=18, bold=True))
+            first = top + (1.60 if question else 0.15)
             row = min(0.85, (bottom - first - gap * (len(options) - 1)) / len(options))
             labels = [f"{chr(97 + index)})  {option}" for index, option in enumerate(options)]
             size = min(fit_size(label + "  ✓", width * sx - 0.3, row * sy - 0.1, text_size, 14) for label in labels)
