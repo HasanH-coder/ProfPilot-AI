@@ -254,7 +254,8 @@ PLAN_RULES = """Plan the lecture the way an expert teacher builds a deck: a narr
 WRITER_RULES = """Write each assigned slide so it proves its planned message, following its brief.
 - Write a connected lesson. Open with a problem students can actually solve by the end and return to that
   problem with a concrete answer on the summary. Avoid thank-you fillers. Use the field focus for one short
-  central value or expression (for example 0.70 or 12 ms) with its interpretation in points. Keep it empty
+  central value or expression (for example 0.70 or 12 ms), and state that value in the point that interprets
+  it ("The model gives 0.70, so class 1 is likely"); a bare number is never a point on its own. Keep it empty
   when the slide has no central value. Never invent a statistic for visual impact.
 - Select plot="line" for values measured at regular intervals. For the standard logistic sigmoid choose
   plot="sigmoid" with empty categories and series, and the renderer will compute the points for -5 to 5.
@@ -296,7 +297,7 @@ of each such brief with "Image:" followed by the actual subject and what student
 may illustrate the core concept (e.g. two classes labeled 0 and 1 for binary classification). Prefer a second
 image showing the input, instrument or specimen in a specific example from the assigned pages. Never change
 the domain or invent a scenario to justify a photo. Never repeat the cover on the closing slide. Use a consistent
-photographic style with the main subject centered for a portrait crop. Avoid stock metaphors, people at desks,
+photographic style with the main subject centered in a landscape frame. Avoid stock metaphors, people at desks,
 and fabricated evidence. Use editable plots and equations for exact information. Omit irrelevant pictures."""
 
 

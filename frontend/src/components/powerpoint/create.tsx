@@ -24,13 +24,10 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
   const [busy, setBusy] = useState("");
   const [visuals, setVisuals] = useState("standard");
   const [topic, setTopic] = useState("");
-  const [minutes, setMinutes] = useState("50");
   const [slideOverride, setSlideOverride] = useState<string | null>(null);
-  const suggested = Math.max(4, Math.round(Number(minutes) / 2));
+  // A count typed in the topic ("15 slides") fills the field; otherwise 12, as on the server.
   const requested = Number(topic.match(/(?<![\d–-])(\d{1,3})[ -]+slides?\b/i)?.[1]);
-  const suggestedSlides = visuals === "paired"
-    ? Math.min(32, 2 * Math.floor(options.max_slides / 2), 2 * Math.ceil(suggested / 2))
-    : Math.min(options.max_slides, requested || suggested);
+  const suggestedSlides = Math.min(options.max_slides, (visuals !== "paired" && requested) || 12);
   const [engine, setEngine] = useState("profpilot");
   const [error, setError] = useState("");
   const [created, setCreated] = useState<Deck | null>(null);
@@ -122,11 +119,11 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
               <option>Undergraduate</option><option>Introductory</option><option>Advanced undergraduate</option><option>Graduate</option>
             </select></Field>
             <Field label="Slide count" help={visuals === "paired" || engine === "gamma" ? undefined :
-              "The topic or duration suggests a count. You can change it. Answer reveals add slides."}>
+              "Write \"15 slides\" in the topic or change the count here. Each quick check adds an answer slide."}>
               <Input type="number" name="slides" value={slideOverride ?? suggestedSlides}
               onChange={(event) => setSlideOverride(event.target.value)}
               min={visuals === "paired" ? 2 : 1} max={visuals === "paired" ? Math.min(32, options.max_slides) : options.max_slides} required /></Field>
-            <Field label="Lecture duration (minutes)"><Input type="number" name="duration" value={minutes} onChange={(event) => setMinutes(event.target.value)} min={5} max={480} required /></Field>
+            <Field label="Lecture duration (minutes)"><Input type="number" name="duration" defaultValue={50} min={5} max={480} required /></Field>
           </div>
           <Field label="Learning objectives"><Textarea name="objectives" maxLength={6000} placeholder="What should students be able to do after the lecture?" /></Field>
           <Field label="Additional instructions"><Textarea name="instructions" maxLength={6000} placeholder="Use pages 12–30 only. Include a worked example." /></Field>

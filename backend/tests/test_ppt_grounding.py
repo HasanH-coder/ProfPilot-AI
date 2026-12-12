@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.core.config import settings
-from app.core.errors import AIServiceError, InvalidInputError
+from app.core.errors import InvalidInputError
 from app.powerpoint import jobs, quality
 from app.powerpoint.ai import configured_cost, operation_model, sanitize_draft
 from app.powerpoint.context import Context
@@ -122,15 +122,20 @@ def test_generated_cover_and_ambiguous_quiz():
     result = sanitize_draft(DeckSpec(title="Lecture"), cover, Context(), True, "")
     assert not result.table and not result.image_prompt
     assert quiz_parts(draft("Quiz", layout="exercise", points=["a) A", "a) B"], answer="a")) is None
-    assert JobRequest(topic="A", duration=50).slide_count == 25
-    assert JobRequest(topic="A", paired_visuals=True).slide_count == 26
+    # Twelve planned slides unless the request names a count; the lecture length does not double the deck.
+    assert JobRequest(topic="A", duration=50).slide_count == 12
+    assert JobRequest(topic="A", duration=120).slide_count == 12
+    assert JobRequest(topic="A", paired_visuals=True).slide_count == 12
     assert JobRequest(topic="Pages 8–12, 15 slides").slide_count == 15
     assert JobRequest(topic="A", duration=50, slide_count=9).slide_count == 9
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("answer,limit,error", [("", 100, AIServiceError), ("b", 1, InvalidInputError)])
-async def test_do_not_publish_broken_reveals(db_a, ai, monkeypatch, answer, limit, error):
+@pytest.mark.parametrize(
+    "answer,limit,warning", [("", 100, "no clear answer"), ("b", 1, "no answer slide, to stay within 1 slides")]
+)
+async def test_an_unclear_or_unfitting_quick_check_keeps_the_deck(db_a, ai, monkeypatch, answer, limit, warning):
+    """No reveal is published for them, but the lecture is kept and the professor is told which slide to fix."""
     monkeypatch.setattr(settings, "ppt_max_slides", limit)
 
     async def write(*args):
@@ -141,10 +146,12 @@ async def test_do_not_publish_broken_reveals(db_a, ai, monkeypatch, answer, limi
 
     monkeypatch.setattr(jobs, "write_batch", write)
     outline = Outline(objectives=["Choose"], items=[OutlineItem(title="Quiz", objective="Choose", layout="exercise")])
-    with pytest.raises(error):
-        await PresentationJobs()._draft(
-            db_a, ai, DeckSpec(title="Test"), JobRequest(topic="Q", slide_count=1), {"outline": outline.model_dump()}, update
-        )
+    deck = DeckSpec(title="Test")
+    _, warnings = await PresentationJobs()._draft(
+        db_a, ai, deck, JobRequest(topic="Q", slide_count=1), {"outline": outline.model_dump()}, update
+    )
+    assert len(deck.slides) == 1
+    assert any(warning in message and message.startswith("Slide 1:") for message in warnings), warnings
 
 
 def test_actual_visual_sample_includes_plain_pages():
@@ -172,12 +179,15 @@ def test_case_cover_includes_the_specimen_and_question():
     deck.slides = [layout_slide(deck, case, image_id=image_id)]
     items = deck.slides[0].elements
     assert [obj.asset_id for obj in items if isinstance(obj, Image)] == [image_id]
-    assert {"70%", "Pack this pear?"} <= {obj.text for obj in items if isinstance(obj, Text)}
+    text = "\n".join(obj.text for obj in items if isinstance(obj, Text))
+    assert "70%" in text and "Pack this pear?" in text
+    # The cover keeps the AUB template: the accent background with the title in white, not a separate design.
+    assert deck.slides[0].background == deck.theme.accent and items[0].text == "Classification"
     assert not inspect_deck(deck)
 
 
 def test_sigmoid_exercise_shows_the_reason_only_on_reveal():
-    from app.powerpoint.schema import Chart, Text
+    from app.powerpoint.schema import Chart, Shape, Text
     from app.powerpoint.validation import inspect_deck
 
     deck = DeckSpec(title="Classification")
@@ -195,9 +205,16 @@ def test_sigmoid_exercise_shows_the_reason_only_on_reveal():
         (graph,) = [item for item in slide.elements if isinstance(item, Chart)]
         assert graph.chart == "line"
         assert graph.series[0].values[graph.categories.index("0")] == 0.5
-        body = " ".join(item.text for item in slide.elements if isinstance(item, Text))
+        body = " ".join(item.text for item in slide.elements if isinstance(item, Text | Shape))
         assert ("✓" in body) == reveal
         assert (question.explanation in body) == reveal
+        # AUB template: the title on the accent band, the chart above the options and never beside them.
+        assert slide.elements[0].style.fill == deck.theme.accent and slide.background is None
+        options = [item for item in slide.elements if isinstance(item, Shape) and item.text]
+        assert len(options) == 3 and graph.y + graph.height <= min(option.y for option in options)
+    assert [o.y for o in deck.slides[0].elements if isinstance(o, Shape)] == [
+        o.y for o in deck.slides[1].elements if isinstance(o, Shape)
+    ]
     assert not inspect_deck(deck)
 
 
@@ -250,10 +267,9 @@ def test_relevant_cover_needs_no_invented_focus_and_example_can_use_a_distinct_p
     example = draft("A measurement", layout="example", focus="70%", points=["What does this probability mean?"])
     cover_id, sample_id = uuid4(), uuid4()
     deck.slides = [layout_slide(deck, clean, image_id=cover_id), layout_slide(deck, example, image_id=sample_id)]
-    assert [(e.asset_id, e.x == 0) for s in deck.slides for e in s.elements if isinstance(e, Image)] == [
-        (cover_id, False),
-        (sample_id, True),
-    ]
+    assert [e.asset_id for s in deck.slides for e in s.elements if isinstance(e, Image)] == [cover_id, sample_id]
+    # The example keeps the template's title band and header; the photo sits in the content area.
+    assert deck.slides[1].elements[0].style.fill == deck.theme.accent and deck.slides[1].background is None
     assert not inspect_deck(deck)
 
 
