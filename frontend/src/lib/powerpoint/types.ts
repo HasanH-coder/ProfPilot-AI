@@ -101,6 +101,9 @@ export interface Deck {
 export interface Outline {
   objectives: string[];
   items: { title: string; objective: string; layout: Layout }[];
+  // What every slide batch shares. Plans made before these existed lack them.
+  notation?: string[];
+  running_example?: string;
 }
 export interface Job {
   id: string;
