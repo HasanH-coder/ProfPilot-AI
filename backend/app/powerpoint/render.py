@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -17,22 +18,21 @@ _qa_slots = asyncio.Semaphore(1)
 
 
 async def run_tool(args: list[str], *, directory: Path, timeout: int) -> None:
+    # A worker thread runs the tool, not asyncio's subprocess API: on Windows, uvicorn --reload runs a selector
+    # event loop, which cannot start child processes (NotImplementedError). subprocess.run kills it on timeout.
     try:
-        child = await asyncio.create_subprocess_exec(
-            *args,
+        child = await asyncio.to_thread(
+            subprocess.run,
+            args,
             cwd=directory,
             env={"PATH": os.defpath + os.pathsep + os.environ.get("PATH", ""), "HOME": str(directory)},
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
         )
-        try:
-            await asyncio.wait_for(child.wait(), timeout=timeout)
-        except (TimeoutError, asyncio.CancelledError):
-            if child.returncode is None:
-                child.kill()
-            await child.wait()
-            raise
-    except (OSError, TimeoutError) as error:
+    except (OSError, subprocess.TimeoutExpired) as error:
         raise AppError("The presentation renderer is unavailable or took too long.", code="renderer_unavailable") from error
     if child.returncode:
         raise AppError("The presentation renderer could not process this file.", code="render_failed")

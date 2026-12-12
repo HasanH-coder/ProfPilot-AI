@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Literal, Protocol
@@ -226,6 +227,8 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
   ("It is important to note"), no repetition of the title, no points copied from other slides in the plan.
 - Prefer one strong visual over text when the brief suggests it: tables for comparisons, charts for real numeric data
   only, diagrams for processes and relationships, code for algorithms, equations for formulas.
+- The code field holds only real program code in a named programming language. Never draw charts, axes, intervals,
+  grids or figures with text characters: use the chart, table or diagram fields, which render natively.
 - Worked examples show the actual numbers and each step. Exercises pose a concrete task students can do in minutes.
 - Summary slides restate the lecture's distinct takeaways, two to four of them.
 - Speaker notes (3-6 sentences): what to say, one question to ask the class, and a common misconception to address."""
@@ -323,6 +326,19 @@ async def plan_lecture(
     )
 
 
+PLAIN_TEXT = {"", "text", "txt", "plain", "plaintext", "ascii", "none", "output", "chart", "diagram"}
+# Box-drawing characters, or interval bars like "[----●----]", mark a drawn figure. Plain dashes do not: real
+# code uses them in separator comments.
+DRAWING = re.compile(r"[─━│┃┌┐└┘├┤┼]{3,}|\[[-=\s]*[●•][-=\s]*\]")
+
+
+def text_art(draft: SlideDraft) -> bool:
+    """Code that is a picture drawn in characters (axes, interval bars) rather than program code."""
+    if not draft.code.strip():
+        return False
+    return draft.language.strip().casefold() in PLAIN_TEXT or bool(DRAWING.search(draft.code))
+
+
 def check_drafts(
     drafts: list[SlideDraft],
     count: int,
@@ -346,6 +362,11 @@ def check_drafts(
             issues.append(f"Slide {index} references an image without authorization.")
         if any((item.source_id, item.location) not in locations for item in draft.citations):
             issues.append(f"Slide {index} has a citation missing from the supplied source excerpts.")
+        if text_art(draft):
+            issues.append(
+                f"Slide {index} draws a figure with text characters in its code field. Keep code for program code "
+                "and show the data with the chart, table or diagram fields."
+            )
         try:
             layout_slide(deck, draft, image_id=draft.image_asset or None)
         except (ValidationError, ValueError):
@@ -443,6 +464,9 @@ def sanitize_draft(deck: DeckSpec, draft: SlideDraft, context: Context, allow_im
         "image_asset": draft.image_asset if draft.image_asset in assets else "",
         "image_prompt": draft.image_prompt if allow_images else "",
     }
+    if text_art(draft):
+        # A chart drawn in characters wraps into noise in a code box; the slide reads better without it.
+        fields |= {"code": "", "language": ""}
     draft = draft.model_copy(update=fields)
     removable = [
         {"nodes": [], "edges": []},

@@ -124,6 +124,26 @@ def table_size(rows: list[list[str]], width: float, ceiling: float, floor: float
     return float(max(floor, min(ceiling, size)))
 
 
+def table_height(rows: list[list[str]], width: float, size: float) -> float:
+    """Inches a table needs once each cell wraps in its equal-width column. Header cells are bold, so wider."""
+    columns = max((len(row) for row in rows), default=1)
+    usable = max(0.2, width / columns - 2 * 4 / 72)
+    total = 0.0
+    for index, row in enumerate(rows):
+        letter = 0.55 * size / 72 * (1.1 if index == 0 else 1)
+        lines = 1
+        for cell in row:
+            line, count = 0.0, 1
+            for word in str(cell).split():
+                needed = len(word) * letter
+                if line and line + letter + needed > usable:
+                    count, line = count + 1, 0.0
+                line += (letter if line else 0) + needed
+            lines = max(lines, count)
+        total += lines * size * 1.2 / 72 + 2 * 4 / 72 + 0.04
+    return total
+
+
 def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=None, cards: bool = True) -> Slide:
     """Role-aware deterministic layout. `cards` sets two to four short points as cards. Paired lectures turn it off."""
     theme = deck.theme
@@ -134,6 +154,11 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
     body = Style(font=theme.font, color=theme.ink, size=theme.body_size)
     compact = body.model_copy(update={"size": min(17, body.size)})
     points = [point.strip() for point in draft.points if point.strip()]
+    secondary = list(draft.secondary)
+    if cover:
+        # A second point list on a cover is more subtitle, not a figure: set it with the subtitle in light type.
+        points += [point.strip() for point in secondary if point.strip()]
+        secondary = []
 
     def bounds(x, y, w, h):
         return {"x": x * sx, "y": y * sy, "width": w * sx, "height": h * sy}
@@ -142,7 +167,7 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
         size = fit_size(value, w * sx, h * sy, ceiling, floor, bullets=bullets)
         return Text(**bounds(x, y, w, h), text=value, bullets=bullets, style=body.model_copy(update={"size": size, **style}))
 
-    has_visual = bool(image_id or draft.nodes or draft.code or draft.latex or draft.table or draft.series or draft.secondary)
+    has_visual = bool(image_id or draft.nodes or draft.code or draft.latex or draft.table or draft.series or secondary)
     background = None
     if cover:
         # Covers and section dividers: a full accent background with light type.
@@ -244,11 +269,11 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
             ("equation", draft.latex),
             ("table", draft.table),
             ("chart", draft.series),
-            ("secondary", draft.secondary),
+            ("secondary", secondary),
         ]
         if payload
     ]
-    if visual_types and cover:
+    if cover and any(kind in ("diagram", "code", "equation", "table", "chart") for kind, _ in visual_types):
         # A diagram, table or chart draws in ink colors, which vanish on the accent cover: give it a light panel.
         pad = 0.22
         elements.append(
@@ -260,9 +285,27 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
             )
         )
     if visual_types:
-        block_height = (content_h - 0.20 * (len(visual_types) - 1)) / len(visual_types)
-        for index, (kind, payload) in enumerate(visual_types):
-            block = bounds(x, content_y + index * (block_height + 0.20), width, block_height)
+        gap = 0.20
+        free = content_h - gap * (len(visual_types) - 1)
+        heights = [free / len(visual_types)] * len(visual_types)
+        table_font = compact.size
+        kinds = [kind for kind, _ in visual_types]
+        if "table" in kinds:
+            # Rows grow as their cells wrap, so the table takes the height it needs first and the other visuals
+            # share what is left (at least an inch each); its text shrinks only if even that is too little.
+            others = len(kinds) - 1
+            room = free - 1.0 * others
+            table_font = table_size(draft.table, width * sx, compact.size)
+            while table_font > 12 and table_height(draft.table, width * sx, table_font) > room * sy:
+                table_font -= 1
+            need = table_height(draft.table, width * sx, table_font) / sy
+            if others:
+                share = min(max(need, free / len(kinds)), room)
+                heights = [share if kind == "table" else (free - share) / others for kind in kinds]
+        top_y = content_y
+        for (kind, payload), block_height in zip(visual_types, heights, strict=True):
+            block = bounds(x, top_y, width, block_height)
+            top_y += block_height + gap
             if kind == "image":
                 obj = Image(**block, asset_id=payload, alt=title)
             elif kind == "diagram":
@@ -281,12 +324,8 @@ def layout_slide(deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=N
             elif kind == "equation":
                 obj = Equation(**block, latex=payload, style=body)
             elif kind == "table":
-                obj = Table(
-                    **block,
-                    rows=payload,
-                    style=compact.model_copy(update={"size": table_size(payload, block["width"], compact.size)}),
-                )
-                obj.height = min(obj.height, (0.28 + 0.54 * len(obj.rows)) * sy)
+                obj = Table(**block, rows=payload, style=compact.model_copy(update={"size": float(table_font)}))
+                obj.height = min(obj.height, table_height(payload, block["width"], table_font))
             elif kind == "chart":
                 obj = Chart(**block, categories=draft.categories, series=payload, style=compact.model_copy(update={"size": 12}))
             else:

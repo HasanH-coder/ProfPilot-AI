@@ -9,7 +9,7 @@ from pptx import Presentation
 from pptx.util import Inches, Pt
 
 from app.core.config import settings
-from app.powerpoint.ai import check_outline, lenient, sanitize_draft
+from app.powerpoint.ai import check_drafts, check_outline, lenient, sanitize_draft, text_art
 from app.powerpoint.context import Context
 from app.powerpoint.layouts import (
     Batch,
@@ -20,6 +20,7 @@ from app.powerpoint.layouts import (
     content_elements,
     fit_size,
     layout_slide,
+    table_height,
     table_size,
     tint,
 )
@@ -163,6 +164,79 @@ def test_sanitize_keeps_the_slide_and_drops_only_invalid_parts():
     assert clean.series == [] and clean.categories == []
     assert len(clean.points) == 7 and clean.image_prompt == ""
     assert [(item.location) for item in clean.citations] == ["Page 3"]
+
+
+F1_TABLE = [
+    ["Hypothetical teaching scenario", "Precision", "Recall", "F1"],
+    ["Reliable positives; many missed cases", "0.90", "0.30", "0.45"],
+    ["Many false alarms; few missed cases", "0.30", "0.90", "0.45"],
+    ["Balanced precision and recall", "0.70", "0.70", "0.70"],
+]
+
+
+def test_wrapping_tables_get_the_room_they_need_and_cover_points_stay_subtitle():
+    # From a generated deck: under an equation, this table's wrapped rows ran past the slide's bottom edge.
+    deck = deck_of(
+        draft(
+            "F1 hides the error profile",
+            points=["Equal F1 scores can conceal different missed-case rates."],
+            latex=r"F_1 = \frac{2PR}{P+R}",
+            table=F1_TABLE,
+        ),
+        draft("Evaluating models", layout="title", points=["CMPS 262"], secondary=["We will examine unseen data."]),
+    )
+    content, cover = deck.slides
+    table = next(obj for obj in content.elements if type(obj).__name__ == "Table")
+    equation = next(obj for obj in content.elements if type(obj).__name__ == "Equation")
+    assert table.height >= table_height(F1_TABLE, table.width, table.style.size) - 1e-6
+    assert table.y + table.height <= 6.82 and equation.y + equation.height <= table.y
+    assert equation.height >= 1.0
+    assert table_height([["a b c d e f g h i j k l m n o p"] * 4], 6.1, 14) > table_height([["a"] * 4], 6.1, 14)
+    # A second point list on a cover joins the subtitle instead of filling an empty white panel.
+    assert not [obj for obj in cover.elements if isinstance(obj, Shape) and obj.style.fill == "#FFFFFF"]
+    assert "We will examine unseen data." in next(
+        obj.text for obj in cover.elements if isinstance(obj, Text) and "CMPS" in obj.text
+    )
+    assert inspect_deck(deck) == []
+
+
+def test_a_chart_drawn_in_characters_is_flagged_and_then_dropped():
+    drawn = "Accuracy (%)   76   80   84\n          |-------|-------|\nA          [-----●-----]"
+    chart = draft("Point estimates need uncertainty", points=["Report the interval."], code=drawn, language="text")
+    program = draft(
+        "Cross-validation in code",
+        points=["Five folds."],
+        code="# ----------------\nscores = cross_val_score(model, X, y, cv=5)\nbest = [x for x in scores]",
+        language="python",
+    )
+    boxed = draft("Pipeline", points=["Steps."], code="┌────┐\n│ fit │\n└────┘", language="python")
+    assert (text_art(chart), text_art(program), text_art(boxed)) == (True, False, True)
+    context = Context()
+    assert any("text characters" in issue for issue in check_drafts([chart], 1, DeckSpec(title="ML"), context, False, "q"))
+    assert not check_drafts([program], 1, DeckSpec(title="ML"), context, False, "q")
+    clean = sanitize_draft(DeckSpec(title="ML"), chart, context, False, "q")
+    assert clean.code == "" and clean.points == ["Report the interval."]
+    assert sanitize_draft(DeckSpec(title="ML"), program, context, False, "q").code == program.code
+
+
+def test_tools_run_under_a_selector_event_loop_and_time_out(tmp_path):
+    """uvicorn --reload on Windows runs a selector loop, where asyncio's subprocess API raises NotImplementedError."""
+    import sys
+
+    from app.core.errors import AppError
+    from app.powerpoint.render import run_tool
+
+    script = "import pathlib; pathlib.Path('done.txt').write_text('ok')"
+    loop = asyncio.SelectorEventLoop()
+    try:
+        loop.run_until_complete(run_tool([sys.executable, "-c", script], directory=tmp_path, timeout=30))
+        assert (tmp_path / "done.txt").read_text() == "ok"
+        with pytest.raises(AppError, match="took too long"):
+            loop.run_until_complete(run_tool([sys.executable, "-c", "import time; time.sleep(5)"], directory=tmp_path, timeout=1))
+        with pytest.raises(AppError, match="could not process"):
+            loop.run_until_complete(run_tool([sys.executable, "-c", "raise SystemExit(3)"], directory=tmp_path, timeout=30))
+    finally:
+        loop.close()
 
 
 @pytest.mark.anyio
