@@ -21,6 +21,7 @@ from app.db.supabase import Database
 from app.powerpoint.ai import EditRequest, apply_operations, check_outline, generate_image, propose, targets
 from app.powerpoint.assets import BUCKET, MAX_UPLOAD, asset_path, create_asset, export_images, read_asset
 from app.powerpoint.context import load_context
+from app.powerpoint.gamma import gamma_enabled
 from app.powerpoint.imports import infer_style, reconstruct
 from app.powerpoint.jobs import JOBS, JobRequest, PolishRequest, cache_key, illustration_plan, presentation_jobs, public_job
 from app.powerpoint.layouts import Outline, blank_slide, default_theme
@@ -87,6 +88,7 @@ async def options(db: Database = Depends(get_db)):
         "image_search": settings.ppt_enable_online_image_search,
         "image_generation": settings.ppt_enable_image_generation,
         "visual_preview": bool(settings.ppt_soffice),
+        "gamma": gamma_enabled(),
     }
 
 

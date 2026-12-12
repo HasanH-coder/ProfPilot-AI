@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     ppt_renderer_path: str = ""
     ppt_soffice: str = ""
     ppt_pricing_json: str = ""
+    # Optional Gamma backend. An empty key hides the option. Set the key in the server environment, never in git.
+    gamma_api_key: str = ""
+    gamma_api_url: str = "https://public-api.gamma.app/v1.0"
+    gamma_theme_id: str = ""
 
     # --- Limits -------------------------------------------------------------
     max_extracted_characters: int = 2_000_000

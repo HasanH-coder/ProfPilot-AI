@@ -5,10 +5,11 @@ export function diagramGeometry(nodes, edges, { width, height, size }) {
   const rows = Math.max(...nodes.map((node) => node.row)) + 1;
 
   function layout(graphHeight) {
+    const w = 0.78 * width / columns;
+    const h = Math.min(0.97, 0.49 * graphHeight / rows);
+    // Every box shares one size, small enough for the longest label, so a diagram reads as one unit.
+    const fontSize = Math.min(...nodes.map((node) => fitText(node.label, w - 0.16, h - 0.09, size, BOLD)));
     const boxes = nodes.map((node) => {
-      const w = 0.78 * width / columns;
-      const h = Math.min(0.97, 0.49 * graphHeight / rows);
-      const fontSize = fitText(node.label, w - 0.16, h - 0.09, size);
       const highlight = /^affected(?: component| boundary)?\s*:/i.test(node.label);
       return {
         ...node, x: (node.column + 0.5) * width / columns - w / 2,
@@ -67,7 +68,7 @@ export function diagramGeometry(nodes, edges, { width, height, size }) {
     graph = layout(graphHeight);
     const cellWidth = width / legendColumns;
     const cellHeight = (legendHeight - 0.04) / Math.max(1, Math.ceil(graph.deferred.length / legendColumns));
-    graph.deferred.forEach(({ edge, index, mx, my }, slot) => {
+    graph.deferred.forEach(({ edge, index, mx }, slot) => {
       const number = String(index + 1);
       const text = `${number}. ${edge.label}`;
       graph.labels.push({
@@ -77,10 +78,19 @@ export function diagramGeometry(nodes, edges, { width, height, size }) {
       });
       const markerWidth = Math.min(0.22, 0.9 * Math.abs(edge.x2 - edge.x1) || 0.22);
       const markerHeight = Math.min(0.19, 0.9 * Math.abs(edge.y2 - edge.y1) || 0.19);
+      // Slide the marker along its connector until it clears the captions placed beside other connectors.
+      const spots = [0.5, 0.35, 0.65, 0.25, 0.75].map((t) => {
+        const x = edge.x1 + (edge.x2 - edge.x1) * t;
+        const y = edge.y1 + (edge.y2 - edge.y1) * t;
+        return {
+          x: Math.max(0, Math.min(width - markerWidth, x - markerWidth / 2)),
+          y: Math.max(0, y - markerHeight / 2), width: markerWidth, height: markerHeight,
+        };
+      });
+      const spot = spots.find((rect) => !graph.labels.some((label) => !label.legend && overlaps(label, rect, 0.03)))
+        ?? { ...spots[0], x: Math.max(0, Math.min(width - markerWidth, mx - markerWidth / 2)) };
       graph.labels.push({
-        text: number, fontSize: Math.min(9, markerWidth * 48, markerHeight * 55),
-        x: Math.max(0, Math.min(width - markerWidth, mx - markerWidth / 2)),
-        y: Math.max(0, my - markerHeight / 2), width: markerWidth, height: markerHeight, marker: true,
+        text: number, fontSize: Math.min(9, markerWidth * 48, markerHeight * 55), ...spot, marker: true,
       });
     });
   }
@@ -92,22 +102,24 @@ function overlaps(a, b, gap) {
     && a.y < b.y + b.height + gap && a.y + a.height + gap > b.y;
 }
 
-function textWidth(text, size) {
+const BOLD = 1.1; // Box labels are bold, which sets wider than the regular-weight estimate.
+
+function textWidth(text, size, weight = 1) {
   const units = Array.from(text, (letter) => {
     if (/[ilI.,:!' ]/.test(letter)) return 0.32;
     if (/[MW@%]/.test(letter) || letter.charCodeAt(0) > 255) return 0.92;
     return /[A-Z0-9]/.test(letter) ? 0.66 : 0.55;
   });
-  return units.reduce((sum, unit) => sum + unit, 0) * size / 72;
+  return units.reduce((sum, unit) => sum + unit, 0) * size * weight / 72;
 }
 
-function wrappedLines(text, width, size) {
-  const space = textWidth(" ", size);
+function wrappedLines(text, width, size, weight = 1) {
+  const space = textWidth(" ", size, weight);
   return text.split("\n").reduce((total, paragraph) => {
     let lineWidth = 0;
     let lines = 1;
     for (const word of paragraph.split(/\s+/)) {
-      const wordWidth = textWidth(word, size);
+      const wordWidth = textWidth(word, size, weight);
       if (lineWidth && lineWidth + space + wordWidth > width) { lines++; lineWidth = 0; }
       if (wordWidth > width) {
         const extra = Math.ceil(wordWidth / width) - 1;
@@ -121,9 +133,17 @@ function wrappedLines(text, width, size) {
   }, 0);
 }
 
-function fitText(text, width, height, maximum) {
+// Largest size at which the text fits its box. Sizes that keep every word whole come first: a word broken
+// across lines ("Reserv / e test") reads worse than a slightly smaller one, down to a legible 8 pt.
+function fitText(text, width, height, maximum, weight = 1) {
+  const room = Math.max(width, 0.05);
+  const fits = (size) => wrappedLines(text, room, size, weight) * size * 1.22 / 72 <= height;
+  const whole = (size) => text.split(/\s+/).every((word) => textWidth(word, size, weight) <= room);
+  for (let size = maximum; size >= Math.min(8, maximum); size--) {
+    if (fits(size) && whole(size)) return size;
+  }
   for (let size = maximum; size > 6; size--) {
-    if (wrappedLines(text, Math.max(width, 0.05), size) * size * 1.22 / 72 <= height) return size;
+    if (fits(size)) return size;
   }
   return Math.min(6, maximum);
 }

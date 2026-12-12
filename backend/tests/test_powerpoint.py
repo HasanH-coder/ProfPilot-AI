@@ -60,7 +60,12 @@ def setup_full(ai, *, count, with_image=False):
         return Outline(
             objectives=["Explain algorithm behavior"],
             items=[
-                OutlineItem(title=f"Checkpoint {index + 1}", layout="content", objective="Practice a concept")
+                OutlineItem(
+                    title=f"Checkpoint {index + 1} schedules fairly",
+                    layout="title" if index == 0 else "example" if index == 1 else "content",
+                    objective="Practice a concept",
+                    message=f"Checkpoint {index + 1} teaches one distinct idea.",
+                )
                 for index in range(count)
             ],
         )
@@ -197,7 +202,7 @@ def test_outline_approval_resumes_and_generates_100_valid_slides(api, ai):
     assert response.status_code == 200, response.text
     presentation = Presentation(io.BytesIO(response.content))
     assert len(presentation.slides) == 100
-    assert presentation.slides[99].shapes[0].text == "Checkpoint 100"
+    assert presentation.slides[99].shapes[0].text == "Checkpoint 100 schedules fairly"
     usage = api.get(BASE + "/usage", headers=auth()).json()
     assert sum(row["operation"] == "full_generation" for row in usage) == 20
     assert api.get(BASE + "/usage", headers=auth("token-b")).json() == []
@@ -381,6 +386,10 @@ async def test_native_export_objects_equation_notes_and_order():
         assert any(name.endswith(".svg") for name in package.namelist())
         assert any(name.startswith("ppt/embeddings/") for name in package.namelist())
         assert b"<p:cxnSp>" in package.read("ppt/slides/slide3.xml")
+        # Desktop PowerPoint refuses a file with any text anchor outside the Office schema, e.g. anchor="mid".
+        slides = [package.read(name) for name in package.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", name)]
+        anchors = {value for xml in slides for value in re.findall(rb'anchor="(\w+)"', xml)}
+        assert anchors and anchors <= {b"t", b"ctr", b"b", b"just", b"dist"}, anchors
     data_structure = Presentation(io.BytesIO(await render_powerpoint(binary_search_trees(), {})))
     assert any("def contains" in shape.text for shape in data_structure.slides[2].shapes if shape.has_text_frame)
     cpu = cpu_scheduling()
@@ -411,7 +420,14 @@ async def test_twenty_mocked_professors_use_a_bounded_worker_pool(supabase, ai, 
 
     def planner(_):
         return Outline(
-            items=[OutlineItem(title="Scheduling objective", layout="content", objective="Explain turnaround")],
+            items=[
+                OutlineItem(
+                    title="Turnaround measures completion time",
+                    layout="content",
+                    objective="Explain turnaround",
+                    message="Turnaround measures completion time from arrival.",
+                )
+            ],
             objectives=["Explain turnaround"],
         )
 

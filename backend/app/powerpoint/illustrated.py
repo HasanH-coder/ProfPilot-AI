@@ -49,7 +49,8 @@ def supports_layout(slide: Slide, *, diagram: bool) -> bool:
             key = "flow"
         elif isinstance(obj, Image) and not diagram:
             key = "image"
-        elif isinstance(obj, Shape) and slide.background in (NAVY, PAPER) and obj.shape == "rect" and not obj.text:
+        elif isinstance(obj, Shape) and obj.shape == "rect" and not obj.text:
+            # The polished layout's divider, or the accent rule under a generated title.
             key = "divider"
         else:
             return False

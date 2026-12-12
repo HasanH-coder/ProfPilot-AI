@@ -21,7 +21,7 @@ async def run_tool(args: list[str], *, directory: Path, timeout: int) -> None:
         child = await asyncio.create_subprocess_exec(
             *args,
             cwd=directory,
-            env={"PATH": os.defpath + ":" + os.environ.get("PATH", ""), "HOME": str(directory)},
+            env={"PATH": os.defpath + os.pathsep + os.environ.get("PATH", ""), "HOME": str(directory)},
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )

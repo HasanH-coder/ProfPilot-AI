@@ -23,6 +23,7 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
   const [styleReference, setStyleReference] = useState<File>();
   const [busy, setBusy] = useState("");
   const [visuals, setVisuals] = useState("standard");
+  const [engine, setEngine] = useState("profpilot");
   const [error, setError] = useState("");
   const [created, setCreated] = useState<Deck | null>(null);
   const full = mode === "generate";
@@ -46,6 +47,7 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
     const template = full && !checked("personalize") && value("template") === "profile" ? "academic" : value("template");
     const slides = Number(value("slides"));
     const paired = full && visuals === "paired";
+    const gamma = Boolean(options.gamma) && engine === "gamma";
     setError("");
     if (paired && (slides % 2 || slides > 32)) {
       setError("An illustrated lecture needs an even slide count from 2 to 32.");
@@ -76,8 +78,9 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
         topic: value("topic") || value("title"), slide_count: slides, duration: Number(value("duration")),
         level: value("level"), objectives: value("objectives"), instructions: value("instructions"), notes: value("notes"),
         style: value("style") || (template === "profile" ? "" : template),
-        allow_images: visuals === "selective", paired_visuals: paired, image_instructions: value("image_instructions"),
-        review_outline: checked("review"), personalize: checked("personalize"), quality_check: checked("quality"),
+        allow_images: visuals === "selective", paired_visuals: gamma ? false : paired, image_instructions: value("image_instructions"),
+        review_outline: gamma ? false : checked("review"), personalize: checked("personalize"), quality_check: checked("quality"),
+        engine: gamma ? "gamma" : "profpilot",
         course_sources: data.getAll("source"), asset_ids: assetIds, style_asset_id: styleAssetId,
       } }) : undefined;
       onCreate(deck, job);
@@ -146,6 +149,14 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
               <option value="standard">Standard visuals</option>
               <option value="selective">Up to two AI images</option>
               <option value="paired">Illustrated lecture</option>
+            </select>
+          </Field>}
+          {options.gamma && <Field label="Generator" help={engine === "gamma"
+            ? "Gamma designs the deck and returns an editable PowerPoint. Your selected course material is sent to Gamma."
+            : undefined}>
+            <select value={engine} onChange={(event) => setEngine(event.target.value)}>
+              <option value="profpilot">ProfPilot</option>
+              <option value="gamma">Gamma</option>
             </select>
           </Field>}
           {options.image_generation && visuals !== "standard" && <Field label="Image generation instructions">
