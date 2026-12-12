@@ -78,8 +78,16 @@ function renderEquation(slide, element, options, format) {
     return;
   }
   const ratio = view[2] / view[3];
-  const w = Math.min(options.w, options.h * ratio);
+  // A framed formula keeps a margin inside its accent frame, which hugs the formula rather than filling the block.
+  const pad = element.style.stroke ? 0.18 : 0;
+  const w = Math.max(0.2, Math.min(options.w - 2 * pad, (options.h - 2 * pad) * ratio));
   const h = w / ratio;
+  if (pad) {
+    slide.addShape("rect", {
+      x: options.x + (options.w - w) / 2 - pad, y: options.y + (options.h - h) / 2 - pad, w: w + 2 * pad, h: h + 2 * pad,
+      fill: { type: "none" }, line: { color: hex(element.style.stroke), width: 2 },
+    });
+  }
   adaptor.setAttribute(svg, "width", String(Math.max(1, Math.round(w * 144))));
   adaptor.setAttribute(svg, "height", String(Math.max(1, Math.round(h * 144))));
   const content = adaptor.outerHTML(svg).replaceAll("currentColor", element.style.color);
@@ -97,7 +105,11 @@ function renderObject(slide, element, assets, theme) {
     case "text":
       slide.addText(element.bullets ? element.text.split("\n").filter(Boolean).map((text) => ({
         text, options: { bullet: { indent: element.style.size }, breakLine: true },
-      })) : element.text, { ...bounds, ...format });
+      })) : element.text, {
+        ...bounds, ...format,
+        // A filled box is a band or panel (the title on its accent band): inset its text and center it vertically.
+        ...(element.style.fill ? { valign: "mid", margin: 14 } : {}),
+      });
       break;
     case "rich_text":
       slide.addText(element.runs.map((run) => ({
@@ -106,7 +118,10 @@ function renderObject(slide, element, assets, theme) {
       })), { ...bounds, ...format });
       break;
     case "code":
-      slide.addText(element.text, { ...bounds, ...format, fontFace: "Courier New", margin: 6 });
+      slide.addText(element.text, {
+        ...bounds, ...format, fontFace: "Courier New", margin: 6,
+        line: element.style.stroke ? { color: hex(element.style.stroke), width: 2 } : undefined,
+      });
       break;
     case "equation":
       renderEquation(slide, element, bounds, format);
@@ -117,7 +132,7 @@ function renderObject(slide, element, assets, theme) {
         line: { color: hex(element.style.stroke ?? element.style.color), width: 1.2 },
       });
       if (element.text) slide.addText(element.text, {
-        ...bounds, ...format, fill: undefined, margin: 4, valign: "mid",
+        ...bounds, ...format, fill: undefined, margin: 8, valign: "mid",
       });
       break;
     case "line":
@@ -134,10 +149,13 @@ function renderObject(slide, element, assets, theme) {
       drawDiagram(slide, element, bounds);
       break;
     case "table":
+      // The template's table: an accent header row in white bold type, then white and light gray rows.
       slide.addTable(element.rows.map((row, index) => row.map((text) => ({
-        text, options: index === 0 ? { bold: true, fill: { color: "F5EDF0" } } : {},
+        text, options: index === 0
+          ? { bold: true, color: "FFFFFF", fill: { color: hex(element.style.stroke ?? theme.accent) } }
+          : { fill: { color: index % 2 ? "FFFFFF" : "E4E4E4" } },
       }))), {
-        ...bounds, ...format, margin: 4, border: { color: "C9BEC3", pt: 0.6 }, autoPage: false,
+        ...bounds, ...format, margin: 4, border: { color: "8C8C8C", pt: 0.75 }, autoPage: false,
         // Table cells take PptxGenJS's documented "middle": "mid" is written through as anchor="mid", which
         // Office rejects, and desktop PowerPoint then refuses to open the whole file.
         rowH: bounds.h / element.rows.length, valign: "middle",

@@ -18,7 +18,7 @@ from app.powerpoint.context import Context, load_context
 from app.powerpoint.gamma import GammaClient, gamma_enabled, gamma_prompt
 from app.powerpoint.illustrated import MAX_ILLUSTRATIONS, has_image, image_prompt, paired_title, pairs, polish_slide
 from app.powerpoint.imports import infer_style, reconstruct
-from app.powerpoint.layouts import GenerationRequest, Outline, layout_slide
+from app.powerpoint.layouts import GenerationRequest, Outline, layout_slide, quiz_parts
 from app.powerpoint.quality import review_quality
 from app.powerpoint.render import MIME
 from app.powerpoint.schema import DeckSpec, Slide, Source, Spec, Theme
@@ -298,13 +298,15 @@ class PresentationJobs:
             await update(status="awaiting_outline", stage="Ready for outline review", progress=22, lease=None)
             return
         slides = [Slide.model_validate(spec) for spec in checkpoint.get("slides", [])]
+        # Planned slides written so far. A quick check adds its answer slide, so this can trail len(slides).
+        written = checkpoint.get("written", len(slides))
         warnings = list(dict.fromkeys([*context.warnings, *checkpoint.get("warnings", [])]))
         generated_images = checkpoint.get("generated_images", 0)
         draft_progress = 34 if request.paired_visuals else 58
         size = settings.ppt_batch_size
         # The outline fixes every batch's assignment, so batches are written in parallel waves and saved in order.
         wave = size * BATCH_WAVE
-        for start in range(len(slides), len(outline.items), wave):
+        for start in range(written, len(outline.items), wave):
             offsets = range(start, min(start + wave, len(outline.items)), size)
             last = min(start + wave, len(outline.items))
             await update(
@@ -331,8 +333,16 @@ class PresentationJobs:
                     title = paired_title(outline.items[index - index % 2].title, diagram=bool(index % 2))
                     draft = draft.model_copy(update={"title": title, "layout": "content"})
                 slides.append(layout_slide(deck, draft, image_id=image_id, cards=not request.paired_visuals))
-            checkpoint.update(slides=[dump(slide) for slide in slides], warnings=warnings, generated_images=generated_images)
-            await update(checkpoint=checkpoint, progress=22 + len(slides) * draft_progress // len(outline.items))
+                if quiz_parts(draft) and not request.paired_visuals:
+                    slides.append(layout_slide(deck, draft, image_id=image_id, reveal=True))
+                written += 1
+            checkpoint.update(
+                slides=[dump(slide) for slide in slides],
+                written=written,
+                warnings=warnings,
+                generated_images=generated_images,
+            )
+            await update(checkpoint=checkpoint, progress=22 + written * draft_progress // len(outline.items))
         deck.slides = slides
         return context, warnings
 

@@ -3,6 +3,7 @@
 import re
 from textwrap import wrap
 
+from app.powerpoint.layouts import is_chrome
 from app.powerpoint.schema import DeckSpec, Diagram, Image, Shape, Slide, Style, Text
 
 MAX_ILLUSTRATIONS = 16
@@ -39,6 +40,8 @@ def supports_layout(slide: Slide, *, diagram: bool) -> bool:
         "divider": 0,
     }
     for obj in slide.elements:
+        if is_chrome(obj):
+            continue  # The polished layout replaces the template header.
         if obj.locked:
             return False
         if isinstance(obj, Text):
