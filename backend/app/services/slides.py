@@ -18,7 +18,6 @@ import asyncio
 import io
 import logging
 import re
-import threading
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -28,7 +27,7 @@ from app.ai.prompts import DataFramer
 from app.core.config import settings
 from app.db.supabase import Database
 from app.services.assessment_context import BUCKET, DocumentRecord
-from app.services.document_parsers import PDF, ParsedDocument, parse_document
+from app.services.document_parsers import PDF, PDFIUM_LOCK, ParsedDocument, parse_document
 from app.services.figure_reading import data_url
 
 logger = logging.getLogger("profpilot.slides")
@@ -49,8 +48,8 @@ _MATH = re.compile(
 # A page that draws this many more shapes and images than a lecture's plain pages (its template)
 # shows a diagram, a table or a typeset formula.
 _DRAWN_MARGIN = 8
-# PDFium isn't thread-safe: one document at a time, although the requests that use them run concurrently.
-_PDFIUM = threading.Lock()
+# PDFium isn't thread-safe: this is the one lock every PDFium caller takes, the text parser included.
+_PDFIUM = PDFIUM_LOCK
 
 
 def has_slides(document: DocumentRecord) -> bool:
