@@ -8,18 +8,22 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
+import pypdfium2 as pdfium
 from pypdf import PdfReader
 
 from app.core.errors import InvalidInputError, NotFoundError
 from app.db.supabase import Database
 from app.powerpoint.assets import MAX_UPLOAD, read_asset, verify_office
+from app.powerpoint.figures import find_figures
 from app.powerpoint.schema import Source
 from app.powerpoint.store import ASSETS, get_row, owned
 from app.services.document_parsers import DOCX, PDF, PPTX, TXT, DocumentParseError, location_label, parse_document
 
 MAX_CONTEXT = 46_000
+MAX_FIGURES = 8  # offered to one prompt
+FIGURES_PER_SOURCE = 40
 
 # Words that say nothing about which page a slide needs. Rarer terms are weighed by BM25's IDF anyway; these are
 # listed because a brief is full of them ("Use the slide's example from the lecture").
@@ -66,7 +70,19 @@ class Context:
     excerpts: list[dict] = field(default_factory=list)
     images: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # The professor's own figures, cropped from the selected PDFs: id, source_id, location, shape, png. A figure
+    # becomes an asset only when a slide uses it (see jobs.py).
+    figures: list[dict] = field(default_factory=list, repr=False)
     _index: tuple = field(default=(), init=False, repr=False, compare=False)
+
+    def image_ids(self) -> set[str]:
+        return {image["id"] for image in self.images} | {figure["id"] for figure in self.figures}
+
+    def offered_figures(self, excerpts: list[dict]) -> list[dict]:
+        """Figures on the pages a prompt shows, in the order of those pages, so a slide can cite what it shows."""
+        order = {(row["source_id"], row["location"]): index for index, row in enumerate(excerpts)}
+        found = [figure for figure in self.figures if (figure["source_id"], figure["location"]) in order]
+        return sorted(found, key=lambda figure: order[(figure["source_id"], figure["location"])])[:MAX_FIGURES]
 
     def index(self):
         """Term counts per excerpt, rebuilt only when the selected excerpts change."""
@@ -112,7 +128,7 @@ class Context:
         )
         return [self.excerpts[index] for index in order]
 
-    def prompt(self, topic: str = "", focus: str = "") -> str:
+    def chosen(self, topic: str = "", focus: str = "") -> list[dict]:
         # Select related pages across documents instead of truncating the first source.
         chosen, remaining = [], MAX_CONTEXT
         for excerpt in self.ranked(topic, focus):
@@ -121,7 +137,16 @@ class Context:
                 continue
             chosen.append(excerpt)
             remaining -= cost
-        return json.dumps({"selected_source_excerpts": chosen, "available_images": self.images}, ensure_ascii=False)
+        return chosen
+
+    def prompt(self, topic: str = "", focus: str = "") -> str:
+        chosen = self.chosen(topic, focus)
+        data = {"selected_source_excerpts": chosen, "available_images": self.images}
+        if figures := self.offered_figures(chosen):
+            data["source_figures"] = [
+                {key: figure[key] for key in ("id", "source_id", "location", "shape")} for figure in figures
+            ]
+        return json.dumps(data, ensure_ascii=False)
 
 
 def extract(data: bytes, mime: str) -> list[tuple[str, str]]:
@@ -148,13 +173,39 @@ def extract(data: bytes, mime: str) -> list[tuple[str, str]]:
     return [(location, text) for location, text in portions.items() if text]
 
 
+def pdf_figures(source_id: UUID, data: bytes) -> list[dict]:
+    """The figures of one PDF, with IDs that stay the same when a job resumes."""
+    found = []
+    for number, figure in enumerate(find_figures(data, limit=FIGURES_PER_SOURCE)):
+        ratio = figure.width / figure.height
+        found.append(
+            {
+                "id": str(uuid5(source_id, f"figure:{figure.page}:{number}")),
+                "source_id": str(source_id),
+                "location": f"Page {figure.page}",
+                "shape": "wide" if ratio > 1.4 else "tall" if ratio < 0.75 else "square",
+                "png": figure.png,
+            }
+        )
+    return found
+
+
 async def load_context(
     db: Database,
     asset_ids: list[UUID],
     course_sources: list[UUID],
     course_id: UUID | None,
+    *,
+    figures: bool = False,
 ) -> Context:
+    """With figures, the professor's own plots and diagrams are cropped from the PDFs for slides to reuse."""
     context = Context()
+
+    async def add_figures(source_id: UUID, name: str, data: bytes):
+        try:
+            context.figures.extend(await asyncio.to_thread(pdf_figures, source_id, data))
+        except (pdfium.PdfiumError, OSError, ValueError):
+            context.warnings.append(f"Figures could not be read from {name[:200]}; its text is still used.")
 
     def append(source_id, name, sections, origin: Literal["asset", "course"]):
         if not sections:
@@ -177,7 +228,10 @@ async def load_context(
             context.images.append({"id": str(asset_id), "title": asset["name"]})
         elif asset["kind"] == "material":
             _, data = await read_asset(db, asset_id, "material")
-            append(asset_id, asset["name"], await asyncio.to_thread(extract, data, asset["mime"]), "asset")
+            sections = await asyncio.to_thread(extract, data, asset["mime"])
+            append(asset_id, asset["name"], sections, "asset")
+            if figures and sections and asset["mime"] == PDF:
+                await add_figures(asset_id, asset["name"], data)
     for document_id in dict.fromkeys(course_sources):
         filters = [
             *owned(db, document_id),
@@ -200,7 +254,7 @@ async def load_context(
         path = document["storage_path"]
         if not path.startswith(f"{db.professor_id}/"):
             raise NotFoundError()
-        indexed = []
+        indexed, data = [], None
         if mime == PDF and document.get("page_count"):
             pages = await db.select(
                 "document_pages",
@@ -215,4 +269,7 @@ async def load_context(
             data = await db.download("assessment-files", path)
             indexed = await asyncio.to_thread(extract, data, mime)
         append(document_id, document["original_name"], indexed, "course")
+        if figures and indexed and mime == PDF:
+            data = data or await db.download("assessment-files", path)
+            await add_figures(document_id, document["original_name"], data)
     return context

@@ -9,7 +9,8 @@ The studio shows the slide navigator, a live canvas, speaker notes, and Format a
 1. Install the existing frontend and backend dependencies from the root with commands below. Use Node.js 22 and Python 3.11 or later.
 2. Apply migrations through `20261213120000_powerpoint_agent.sql` to the Supabase project, in order. Use the same Auth, publishable key, signed access tokens and API origin as the Assessment Agent. The migration creates a private bucket and the PowerPoint tables and policies. Databases that ran the earlier PowerPoint SQL from the feature branch can apply this migration to register the new version while keeping their existing presentations and assets. Apply it to a development project first.
 3. Copy the repository environment examples as described in the main README. Set the backend `OPENAI_API_KEY` for text and image generation. Sign in to the workspace, then open `/workspace/powerpoint`.
-4. Optional visual QA needs LibreOffice Impress and the absolute path to `soffice` in `PPT_SOFFICE`. Set `PPT_VISION_MODEL` to a model that accepts image input. Install identical fonts on the rendering host and the authoring workstation when evaluating appearance.
+4. The quality check needs no extra software. It draws each slide from the deck itself (`backend/app/powerpoint/preview.py`), measuring text with the real font files, fits text that runs past its box without changing a word, and asks `PPT_VISION_MODEL` (default: the reasoning model) to review every slide for layout. The reviewer may only move or resize an object, set smaller type (never under 14 pt, 12 pt in tables) or shorten body text. A slide keeps those fixes only when the deterministic checks find no more problems and a second look rates it no worse; otherwise it is reverted. Install Arial or Calibri, or their metric-compatible Liberation Sans and Carlito, on the server (or point `PPT_FONT_DIR` at them) so measurements match PowerPoint. `PPT_SOFFICE` is optional: with LibreOffice, the reviewer sees LibreOffice's rendering of the exported file instead.
+5. Generation also crops the professor's own figures from the selected PDFs (`figures.py`): embedded pictures, and plots or diagrams drawn as vector paths, as LaTeX Beamer decks draw them. Template decoration repeated across pages, tables and text blocks are left out. The planner and writer see the figures on the pages they work from, and a slide that shows one cites its page. A figure is stored as an image asset only when a slide uses it.
 
 ```sh
 npm ci --prefix frontend
@@ -26,7 +27,7 @@ Use a persistent FastAPI process for lecture jobs. The API starts work asynchron
 | Variable | Default or behavior |
 | --- | --- |
 | `PPT_TEXT_MODEL` | Inherits the existing reasoning model |
-| `PPT_VISION_MODEL` | Empty by default. Set for rendered visual review |
+| `PPT_VISION_MODEL` | Empty by default, which uses the reasoning model for the visual review |
 | `PPT_IMAGE_MODEL` | `gpt-image-2.6-sunburst` |
 | `PPT_ENABLE_IMAGE_GENERATION` | `true`, with explicit permission in each generation request |
 | `PPT_ENABLE_ONLINE_IMAGE_SEARCH` | `false`. Enables Wikimedia Commons |

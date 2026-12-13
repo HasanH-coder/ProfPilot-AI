@@ -12,7 +12,7 @@ from app.powerpoint.ai import configured_cost, operation_model, sanitize_draft
 from app.powerpoint.context import Context
 from app.powerpoint.jobs import JobRequest, PresentationJobs
 from app.powerpoint.layouts import Batch, Outline, OutlineItem, layout_slide, quiz_parts
-from app.powerpoint.quality import AcademicReview, Review, ReviewFinding, academic_notes
+from app.powerpoint.quality import AcademicReview, LayoutReview, ReviewFinding, academic_notes
 from app.powerpoint.schema import DeckSpec, Source
 from app.powerpoint.scope import Selection, page_limits, restrict_pages, select_evidence, used_locations
 from tests.powerpoint_samples import draft
@@ -108,7 +108,7 @@ async def test_visual_review_keeps_all_slide_checks(monkeypatch):
 
     async def review(*args, **kwargs):
         if kwargs["operation"] == "visual_quality":
-            return Review(findings=[])
+            return LayoutReview(findings=[])
         rows = json.loads(kwargs["input"])
         assert "only Page 2" not in kwargs["input"] and "0.4" in kwargs["input"] and "1+1=2" in kwargs["input"]
         numbers = [row["number"] for row in rows]
@@ -123,11 +123,8 @@ async def test_visual_review_keeps_all_slide_checks(monkeypatch):
     async def fake_render(*args):
         return b"fake"
 
-    monkeypatch.setattr(settings, "ppt_soffice", "soffice")
-    monkeypatch.setattr(settings, "ppt_vision_model", "vision")
-    monkeypatch.setattr(quality, "render_pdf", fake_render)
+    # The built-in preview renders the slides: no LibreOffice and no vision model setting are needed.
     monkeypatch.setattr(quality, "render_powerpoint", fake_render)
-    monkeypatch.setattr(quality, "sampled_pages", lambda _: [(1, b"image")])
     monkeypatch.setattr(quality, "ask", review)
     _, warnings, _ = await quality.review_quality(None, None, deck, {}, context, enabled=True)
     assert sorted(seen) == list(range(1, 8))

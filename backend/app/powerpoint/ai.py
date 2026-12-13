@@ -23,6 +23,7 @@ from app.powerpoint.illustrated import subject
 from app.powerpoint.layouts import (
     OPTION,
     Batch,
+    DraftCitation,
     GenerationRequest,
     Outline,
     OutlineItem,
@@ -198,7 +199,7 @@ async def generate_image(
         await record_usage(db, "image_generation", model, start, success, metrics)
 
 
-def image_message(text: str, images: list[tuple[str, bytes]]) -> str | list[dict]:
+def image_message(text: str, images: list[tuple[str, bytes]], detail: str = "low") -> str | list[dict]:
     if not images:
         return text
     return [
@@ -210,7 +211,7 @@ def image_message(text: str, images: list[tuple[str, bytes]]) -> str | list[dict
                     {
                         "type": "input_image",
                         "image_url": f"data:{mime};base64," + base64.b64encode(data).decode(),
-                        "detail": "low",
+                        "detail": detail,
                     }
                     for mime, data in images
                 ],
@@ -298,6 +299,15 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
 - Speaker notes (3-6 sentences): what to say, one question to ask the class, and a common misconception to address."""
 
 
+FIGURE_RULES = """source_figures are the professor's own figures, cropped from the lecture pages named by their
+location. When a slide teaches what one of them shows (its plot, diagram, worked picture or photo), set image_asset
+to that figure's id and cite its page: students recognise the professor's figure, and it is exact. Prefer it to
+redrawing the same thing as a chart or diagram, and use at most one figure per slide. Keep the points few and short
+beside it, and never describe what the figure does not show. Rebuild tables, formulas and code natively instead."""
+
+PLAN_FIGURES = """The source data lists source_figures: figures cropped from the lecture's own pages. When a slide
+should show one, start the visual part of its brief with "Figure: <location>" (for example "Figure: Page 15")."""
+
 SHORT_DECK = 12  # Slides. Up to this size the plan is written at low reasoning effort.
 CLAIM_LAYOUTS = {"content", "columns", "example"}  # Roles whose title states the slide's point.
 
@@ -379,6 +389,8 @@ async def plan_lecture(
         )
         if images_allowed(request):
             instructions += "\n" + PLAN_IMAGES
+        if context.figures:
+            instructions += "\n" + PLAN_FIGURES
     if request.paired_visuals:
         instructions += (
             " Plan each topic as two consecutive slides, with the same short topic name in both titles, followed by "
@@ -427,9 +439,9 @@ def check_drafts(
 ) -> list[str]:
     if len(drafts) != count:
         return [f"Return exactly {count} slides for this batch."]
-    selected = json.loads(context.prompt(query, focus))["selected_source_excerpts"]
+    selected = context.chosen(query, focus)
     locations = {(row["source_id"], row["location"]) for row in selected}
-    assets = {asset["id"] for asset in context.images}
+    assets = {asset["id"] for asset in context.images} | {figure["id"] for figure in context.offered_figures(selected)}
     issues = []
     for index, draft in enumerate(drafts, 1):
         if not draft.title.strip():
@@ -492,9 +504,18 @@ async def write_batch(
         f"AI image generation authorized: {use_images}\nSource data: {context.prompt(query, focus)}"
     )
     images = await source_images(db, context)
+    figures = [] if request.paired_visuals else context.offered_figures(context.chosen(query, focus))
+    if figures:
+        # The writer sees each figure, small, to judge what it shows; the order maps each picture to its ID.
+        payload += "\nSource figure pictures follow the uploaded images, in this order: " + json.dumps(
+            [figure["id"] for figure in figures]
+        )
+        images += [("image/png", figure["png"]) for figure in figures]
     instructions = DRAFT_RULES
     if not request.paired_visuals:
         instructions += "\n" + WRITER_RULES
+        if figures:
+            instructions += "\n" + FIGURE_RULES
         if use_images:
             instructions += (
                 "\nWhen a slide's brief starts its visual with 'Image:', set image_prompt to that scene, described "
@@ -549,9 +570,10 @@ def sanitize_draft(
     deck: DeckSpec, draft: SlideDraft, context: Context, allow_images: bool, query: str, focus: str = ""
 ) -> SlideDraft:
     """Keep a slide that still breaks a rule after the repair attempt: drop what is invalid instead of failing the job."""
-    selected = json.loads(context.prompt(query, focus))["selected_source_excerpts"]
+    selected = context.chosen(query, focus)
     locations = {(row["source_id"], row["location"]) for row in selected}
-    assets = {asset["id"] for asset in context.images}
+    figures = {figure["id"]: figure for figure in context.offered_figures(selected)}
+    assets = {asset["id"] for asset in context.images} | figures.keys()
     fields = {
         "points": draft.points[:7],
         "secondary": draft.secondary[:7],
@@ -559,6 +581,12 @@ def sanitize_draft(
         "image_asset": draft.image_asset if draft.image_asset in assets else "",
         "image_prompt": draft.image_prompt if allow_images else "",
     }
+    if figure := figures.get(fields["image_asset"]):
+        # A slide showing the lecture's figure cites the page it comes from.
+        cited = DraftCitation(source_id=figure["source_id"], location=figure["location"])
+        if cited not in fields["citations"]:
+            fields["citations"] = [*fields["citations"], cited]
+        fields["image_prompt"] = ""
     if draft.plot == "sigmoid":
         fields.update(series=[], categories=[])
     if text_art(draft):
