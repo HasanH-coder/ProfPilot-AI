@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     ppt_max_qa_iterations: int = Field(default=1, ge=0, le=2)
     ppt_renderer_path: str = ""
     ppt_soffice: str = ""
+    ppt_font_dir: str = ""  # extra .ttf fonts for measuring slide text; system font folders are searched too
     ppt_pricing_json: str = (
         '{"gpt-6.3-astra":{"input":8,"cache_write":10,"cached_input":0.4,"output":40},'
         '"gpt-6.1-sol":{"input":2,"cache_write":2.5,"cached_input":0.1,"output":10}}'

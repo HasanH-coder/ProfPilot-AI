@@ -3,11 +3,13 @@
 import math
 from itertools import combinations
 
+from app.powerpoint.preview import Canvas
 from app.powerpoint.schema import Code, DeckSpec, Line, RichText, Text
 
 
 def inspect_deck(deck: DeckSpec) -> list[dict]:
     issues: list[dict] = []
+    canvas = Canvas(deck)
     for number, slide in enumerate(deck.slides, 1):
 
         def warn(message, element=None, slide_number=number):
@@ -35,9 +37,9 @@ def inspect_deck(deck: DeckSpec) -> list[dict]:
                     warn("Text is smaller than 14 pt.", element)
                 if not content.strip():
                     warn("A text box is empty.", element)
-                capacity = max(1, int(element.width * 72 / (size * (0.60 if isinstance(element, Code) else 0.52))))
-                lines = sum(max(1, math.ceil(len(line) / capacity)) for line in content.splitlines())
-                if lines * size * 1.15 > element.height * 72 + 2:
+                # Measured with the font's own metrics, as the exporter lays the text out (preview.py).
+                needed = canvas.needed(element)
+                if needed is not None and needed > element.height + 0.04:
                     warn("Text may overflow its box.", element)
         for left, right in combinations(slide.elements, 2):
             if left.allow_overlap or right.allow_overlap or isinstance(left, Line) or isinstance(right, Line):

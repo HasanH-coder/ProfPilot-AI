@@ -4,6 +4,7 @@ import asyncio
 import logging
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -279,7 +280,13 @@ class PresentationJobs:
                     await update(status="failed", stage="Generation failed", error=message, lease=None)
 
     async def _draft(self, db, ai, deck, request, checkpoint, update):
-        context = await load_context(db, request.asset_ids, request.course_sources, deck.course_id)
+        context = await load_context(
+            db,
+            request.asset_ids,
+            request.course_sources,
+            deck.course_id,
+            figures=request.engine != "gamma" and not request.paired_visuals,
+        )
         if context.warnings and not context.excerpts and not context.images:
             raise InvalidInputError(context.warnings[0])
         restrict_pages(context, lecture_brief(request))
@@ -316,6 +323,7 @@ class PresentationJobs:
         written = checkpoint.get("written", len(slides))
         warnings = list(dict.fromkeys([*context.warnings, *checkpoint.get("warnings", [])]))
         generated_images = checkpoint.get("generated_images", 0)
+        figures = {figure["id"]: figure for figure in context.figures}
         draft_progress = 34 if request.paired_visuals else 58
         size = settings.ppt_batch_size
         # The outline fixes every batch's assignment, so batches are written in parallel waves and saved in order.
@@ -346,6 +354,8 @@ class PresentationJobs:
                     quiz = None
                     warnings.append(f"Slide {len(slides) + 1}: no answer slide, to stay within {settings.ppt_max_slides} slides.")
                 image_id = draft.image_asset or None
+                if image_id in figures:
+                    image_id = await self._figure_asset(db, context, figures[image_id], checkpoint, warnings, len(slides) + 1)
                 if draft.image_prompt and not image_id and request.allow_images and generated_images < 2:
                     generated_images += 1
                     await update(stage=f"Creating an image for slide {len(slides) + 1}")
@@ -371,6 +381,27 @@ class PresentationJobs:
         deck.slides = slides
         warnings.extend(used_locations(deck))
         return context, warnings
+
+    async def _figure_asset(self, db, context, figure, checkpoint, warnings, number) -> str | None:
+        """Store a lecture figure as an image the first time a slide uses it; later slides and resumes reuse it."""
+        stored = checkpoint.setdefault("figure_assets", {})
+        if figure["id"] in stored:
+            return stored[figure["id"]]
+        title = next((source.title for source in context.sources if str(source.id) == figure["source_id"]), "Lecture")
+        name = f"{Path(title).stem[:120]} - {figure['location']} figure.png"
+        try:
+            asset = await create_asset(
+                db,
+                name,
+                "image",
+                figure["png"],
+                {"extracted": True, "source_id": figure["source_id"], "location": figure["location"]},
+            )
+        except AppError as error:
+            warnings.append(f"Slide {number}: the figure from {figure['location']} could not be added. {error.message}")
+            return None
+        stored[figure["id"]] = str(asset["id"])
+        return stored[figure["id"]]
 
     async def _gamma(self, db, deck, request, context, checkpoint, update, client=None):
         """Generate with Gamma, then import its PPTX so the professor edits it in the studio like any deck."""

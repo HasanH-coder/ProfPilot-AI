@@ -49,6 +49,8 @@ def restrict_pages(context: Context, brief: str) -> None:
         context.warnings.append("Missing or unreadable PDF pages: " + ", ".join(map(str, missing)))
     context.excerpts = selected
     context.images = []
+    kept = {(row["source_id"], row["location"]) for row in selected}
+    context.figures = [figure for figure in context.figures if (figure["source_id"], figure["location"]) in kept]
     locations = {}
     for row in selected:
         locations.setdefault(row["source_id"], []).append(row["location"])
