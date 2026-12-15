@@ -122,6 +122,58 @@ def test_edge_labels_without_letters_are_dropped_and_diagram_footnotes_count_fro
     assert (legend, markers) == (["1. a long reason"], ["1"])  # the third connector's caption, numbered 1
 
 
+def test_diagram_boxes_take_the_room_their_connectors_leave():
+    from tests.review_diagrams import RESEARCH, RETRIEVAL, review_deck
+
+    deck = review_deck()
+    # The generated deck set these at 11 pt (two long chains) and 7 pt (a branching pipeline with a legend).
+    chains = next(obj for obj in layout_slide(deck, RETRIEVAL).elements if isinstance(obj, Diagram))
+    assert min(box["size"] for box in diagram_geometry(chains)[0]) >= 14
+    research = next(obj for obj in layout_slide(deck, RESEARCH).elements if isinstance(obj, Diagram))
+    boxes, lines, labels = diagram_geometry(research)
+    assert min(box["size"] for box in boxes) >= 12
+    # The legend takes one row for its four one-word captions, not a row per captioned connector.
+    legend = [label for label in labels if label.get("legend")]
+    assert len({label["y"] for label in legend}) == 1 and legend[0]["height"] < 0.42
+    # Markers on slanted connectors keep their size; boxes never touch.
+    assert all(label["size"] >= 9 for label in labels if label.get("marker"))
+    for one in boxes:
+        for other in boxes:
+            if one is not other and abs(one["x"] - other["x"]) < one["width"]:
+                assert abs(one["y"] - other["y"]) >= one["height"] + 0.08
+    # A diagram that already reads at full size keeps its boxes.
+    roomy = Diagram(
+        x=0, y=0, width=6.0, height=4.5, style=Style(size=16),
+        nodes=[DiagramNode(id="a", label="CPU", column=0, row=0), DiagramNode(id="b", label="Disk", column=1, row=0)],
+        edges=[DiagramEdge(source="a", target="b", label="")],
+    )  # fmt: skip
+    assert diagram_geometry(roomy)[0][0]["width"] == 0.78 * 6.0 / 2
+
+
+def test_a_talk_has_no_worked_example_slides_or_lecture_label():
+    from app.powerpoint.ai import check_outline, talk_roles
+    from app.powerpoint.layouts import Outline, OutlineItem
+
+    def item(title, layout):
+        return OutlineItem(title=title, objective="o", layout=layout, message=f"{title} matters.", brief="b")
+
+    items = [item("ProfPilot AI review", "title")] + [item(f"Finding number {n} holds up", "content") for n in range(8)]
+    talk = Outline(objectives=["Review"], items=items, lecture=False)
+    lecture = talk.model_copy(update={"lecture": True})
+    # A lecture must practise what it teaches; a review is not asked for an example.
+    assert any("worked example" in issue for issue in check_outline(lecture, 9))
+    assert not check_outline(talk, 9)
+    # A walkthrough the plan still marks "example" is a content slide in a talk, and so has no "WORKED EXAMPLE".
+    demo = talk.model_copy(update={"items": [*items[:-1], item("The brief becomes a checked exam", "example")]})
+    assert talk_roles(demo).items[-1].layout == "content"
+    assert talk_roles(demo.model_copy(update={"lecture": True})).items[-1].layout == "example"
+    deck = DeckSpec(title="Review")
+    shown = layout_slide(deck, draft("The brief becomes a checked exam", layout="content", points=["Three stages."]))
+    assert not any(isinstance(obj, Text) and obj.text == "WORKED EXAMPLE" for obj in shown.elements)
+    # Plans saved before the field existed were all lectures.
+    assert Outline(objectives=["x"], items=items).lecture
+
+
 def test_the_review_may_enlarge_text_it_finds_too_small_within_limits():
     deck = DeckSpec(title="Fix")
     box = Text(x=0.7, y=1.5, width=6.0, height=2.0, text="Small labels", style=Style(size=14))

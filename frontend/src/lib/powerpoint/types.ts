@@ -104,6 +104,8 @@ export interface Outline {
   // What every slide batch shares. Plans made before these existed lack them.
   notation?: string[];
   running_example?: string;
+  // False for a talk or review, which has no worked examples. Passed back unchanged after the outline review.
+  lecture?: boolean;
 }
 export interface Job {
   id: string;

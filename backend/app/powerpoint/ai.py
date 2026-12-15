@@ -261,8 +261,9 @@ PLAN_RULES = """Plan the lecture the way an expert teacher builds a deck: a narr
   reports a measured result is content), exercise (students act: a quick check or a short task), summary,
   references (only if requested).
   Vary layouts and visuals; never use the same visual type on more than three consecutive slides.
-- When the request is not a lecture (a talk, review, report or seminar), keep the narrative but plan no quick checks
-  or exercises unless they are asked for, and close with the conclusions instead of a lesson summary."""
+- When the request is not a lecture (a talk, review, report or seminar), set "lecture" to false. Keep the narrative
+  but plan no example slides, and no quick checks or exercises unless they are asked for; a walkthrough of a case or
+  a demo is content. Close with the conclusions instead of a lesson summary. Set "lecture" to true for a class."""
 
 WRITER_RULES = """Write each assigned slide so it proves its planned message, following its brief.
 - Write a connected lesson. Open with a problem students can actually solve by the end and return to that
@@ -357,7 +358,8 @@ def check_outline(outline: Outline, count: int, *, paired: bool = False, strict:
             issues.append("Give every slide a distinct one-sentence message.")
         if count >= 5 and outline.items[0].layout != "title":
             issues.append("Start the lecture with a title slide.")
-        if count >= 8 and not {"example", "exercise"} & {item.layout for item in outline.items}:
+        # A lecture practises what it teaches; a talk or review reports, so it is not asked for an example.
+        if outline.lecture and count >= 8 and not {"example", "exercise"} & {item.layout for item in outline.items}:
             issues.append("Include at least one worked example or exercise slide.")
         # A teaching slide's title states its point, which takes a few words; two or three words name a topic.
         labels = [
@@ -411,7 +413,7 @@ async def plan_lecture(
             " ' — Definition and example' and ' — Where and how it happens', respectively. "
             "Reserve every slot for a topic pair. Use the source order when the professor requests it."
         )
-    return await ask(
+    outline = await ask(
         db,
         ai,
         operation="plan",
@@ -427,6 +429,16 @@ async def plan_lecture(
             lambda value: check_outline(value, request.slide_count, paired=request.paired_visuals, strict=False),
         ),
     )
+    return talk_roles(outline)
+
+
+def talk_roles(outline: Outline) -> Outline:
+    """A talk or review has no worked examples: a slide the plan still marks "example" is written as content, so the
+    writers treat it as one and it carries no lecture label."""
+    if outline.lecture:
+        return outline
+    items = [item.model_copy(update={"layout": "content"}) if item.layout == "example" else item for item in outline.items]
+    return outline.model_copy(update={"items": items})
 
 
 PLAIN_TEXT = {"", "text", "txt", "plain", "plaintext", "ascii", "none", "output", "chart", "diagram"}

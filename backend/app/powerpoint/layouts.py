@@ -77,6 +77,9 @@ class Outline(Spec):
     # example and the checks reuse from slide to slide. Older plans lack both.
     notation: list[Short] = []
     running_example: Body = ""
+    # False for a talk, review, report or seminar: such a deck has no worked examples or exercises, so none of its
+    # slides carries a lecture label ("WORKED EXAMPLE"). Older plans lack it and were all lectures.
+    lecture: bool = True
 
 
 class Batch(Spec):
