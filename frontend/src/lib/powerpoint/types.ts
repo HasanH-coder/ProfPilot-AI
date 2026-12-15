@@ -10,6 +10,8 @@ export interface Theme {
   ink: string;
   accent: string;
   slide_numbers: boolean;
+  // "plain": the Clean template, with the title alone at the top left. Older decks lack it and use the band.
+  frame?: "band" | "plain";
 }
 export interface Style {
   font: string;
@@ -65,7 +67,7 @@ export type SlideElement = SlideObject & (
   | { type: "shape"; shape: "rect" | "roundRect" | "ellipse" | "diamond"; text: string }
   | { type: "line" | "connector"; arrow: boolean; flip_x: boolean; flip_y: boolean }
   | { type: "image"; asset_id: string; alt: string; fit: "contain" | "cover" | "stretch" }
-  | { type: "table"; rows: string[][] }
+  | { type: "table"; rows: string[][]; rules?: "grid" | "lines" }
   | { type: "chart"; chart: "bar" | "line" | "pie" | "threshold"; categories: string[]; series: Series[] }
   | { type: "diagram"; nodes: Node[]; edges: Edge[] }
 );

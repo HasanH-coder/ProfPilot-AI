@@ -27,6 +27,9 @@ class Theme(Spec):
     ink: Color = "#242125"
     accent: Color = "#830029"
     slide_numbers: bool = True
+    # "band" is the AUB template: a course header and the title on an accent band. "plain" sets the title alone at
+    # the top left on white, with prose points, unframed formulas and ruled tables, like a well-made Beamer deck.
+    frame: Literal["band", "plain"] = "band"
 
 
 class Style(Spec):
@@ -106,6 +109,9 @@ class Image(ObjectSpec):
 class Table(ObjectSpec):
     type: Literal["table"] = "table"
     rows: list[Annotated[list[Short], Field(min_length=1, max_length=12)]] = Field(min_length=1, max_length=20)
+    # "grid": an accent header row over striped, bordered rows. "lines": three horizontal rules and no fills, with
+    # text left and numbers right, as a typeset paper's tables.
+    rules: Literal["grid", "lines"] = "grid"
 
     @model_validator(mode="after")
     def rectangle(self):
