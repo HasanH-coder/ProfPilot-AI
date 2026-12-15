@@ -6,7 +6,9 @@ export function diagramGeometry(nodes, edges, { width, height, size }) {
 
   function layout(graphHeight) {
     const w = 0.78 * width / columns;
-    const h = Math.min(0.97, 0.49 * graphHeight / rows);
+    // Boxes take 58% of their row (49% before): a wide, short diagram had boxes too low for readable labels, and
+    // the rest of the row still leaves room for a caption between two rows. Keep in step with preview.py.
+    const h = Math.min(0.97, 0.58 * graphHeight / rows);
     // Every box shares one size, small enough for the longest label, so a diagram reads as one unit.
     const fontSize = Math.min(...nodes.map((node) => fitText(node.label, w - 0.16, h - 0.09, size, BOLD)));
     const boxes = nodes.map((node) => {
@@ -68,8 +70,10 @@ export function diagramGeometry(nodes, edges, { width, height, size }) {
     graph = layout(graphHeight);
     const cellWidth = width / legendColumns;
     const cellHeight = (legendHeight - 0.04) / Math.max(1, Math.ceil(graph.deferred.length / legendColumns));
-    graph.deferred.forEach(({ edge, index, mx }, slot) => {
-      const number = String(index + 1);
+    // Captions are numbered 1, 2, 3 in the order they are listed, not by their connector's position among all the
+    // connectors: a lone "3" on an arrow reads as a stray mark.
+    graph.deferred.forEach(({ edge, mx }, slot) => {
+      const number = String(slot + 1);
       const text = `${number}. ${edge.label}`;
       graph.labels.push({
         text, fontSize: fitText(text, cellWidth - 0.14, cellHeight - 0.02, Math.min(12, size)),

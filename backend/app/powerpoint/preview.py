@@ -320,7 +320,7 @@ def draw_equation(image, draw, canvas: Canvas, element: Equation):
 def draw_chart(draw, canvas: Canvas, element: Chart, accent: str):
     left, top, right, bottom = box(canvas, element)
     palette = [accent, "#486B8A", "#528078", "#BB742E", "#72609C", "#9A5364"]
-    label = font(element.style.font, canvas.pt(min(element.style.size, 14)))
+    label = font(element.style.font, canvas.pt(min(element.style.size, 28)))
     if element.chart == "pie":
         values = element.series[0].values
         total = sum(values) or 1
@@ -332,7 +332,13 @@ def draw_chart(draw, canvas: Canvas, element: Chart, accent: str):
             draw.pieslice([cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2], start, end, fill=palette[index % 6])
             start = end
         return
-    plot_left, plot_bottom = left + canvas.pt(40), bottom - canvas.pt(min(element.style.size, 14) * 2.4)
+    plot_left = left + canvas.pt(40)
+    # PowerPoint wraps a category label inside its slot rather than letting it run into the next one, so the
+    # preview wraps it too (up to three lines): drawn on one line, long labels read as overlapping to the reviewer.
+    slot = (right - plot_left) / len(element.categories)
+    wrapped = [wrap(category, label, max(1.0, slot * 0.92))[:3] for category in element.categories]
+    line_height = canvas.pt(min(element.style.size, 28)) * LINE
+    plot_bottom = bottom - canvas.pt(min(element.style.size, 28) * 1.4) - line_height * max(map(len, wrapped))
     values = [value for series in element.series for value in series.values]
     low, high = min(0.0, *values), max(0.0, *values)
     if element.chart == "threshold":
@@ -343,13 +349,14 @@ def draw_chart(draw, canvas: Canvas, element: Chart, accent: str):
         return plot_bottom - (value - low) / span * (plot_bottom - top - canvas.pt(10))
 
     draw.line([(plot_left, y_of(0)), (right, y_of(0))], fill="#8C8C8C", width=1)
-    count = len(element.categories)
-    slot = (right - plot_left) / count
-    for index, category in enumerate(element.categories):
-        text = category[:18]
-        draw.text(
-            (plot_left + slot * (index + 0.5) - label.getlength(text) / 2, plot_bottom + 4), text, font=label, fill="#4C4445"
-        )
+    for index, lines in enumerate(wrapped):
+        for row, text in enumerate(lines):
+            draw.text(
+                (plot_left + slot * (index + 0.5) - label.getlength(text) / 2, plot_bottom + 4 + row * line_height),
+                text,
+                font=label,
+                fill="#4C4445",
+            )
     shown = element.series[:1] if element.chart == "threshold" else element.series
     if element.chart in ("bar", "threshold"):
         width = slot * 0.6 / len(shown)
@@ -436,7 +443,7 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
 
     def layout(graph_height):
         w = 0.78 * width / columns
-        h = min(0.97, 0.49 * graph_height / rows)
+        h = min(0.97, 0.58 * graph_height / rows)  # As diagram.mjs: boxes take 58% of their row.
         font_size = min(fit_estimate(node.label, w - 0.16, h - 0.09, size, BOLD) for node in element.nodes)
         boxes = {
             node.id: {
@@ -515,8 +522,8 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
         boxes, lines, labels, deferred = layout(graph_height)
         cell_w = width / legend_columns
         cell_h = (legend_height - 0.04) / max(1, math.ceil(len(deferred) / legend_columns))
-        for slot, (line, index, _) in enumerate(deferred):
-            text = f"{index + 1}. {line['edge'].label}"
+        for slot, (line, _, _) in enumerate(deferred):
+            text = f"{slot + 1}. {line['edge'].label}"  # Numbered as listed, like diagram.mjs.
             labels.append(
                 {
                     "text": text,
@@ -534,7 +541,7 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
             y = line["y1"] + (line["y2"] - line["y1"]) * 0.5
             labels.append(
                 {
-                    "text": str(index + 1),
+                    "text": str(slot + 1),
                     "size": min(9, marker_w * 48, marker_h * 55),
                     "x": max(0, min(width - marker_w, x - marker_w / 2)),
                     "y": max(0, y - marker_h / 2),
