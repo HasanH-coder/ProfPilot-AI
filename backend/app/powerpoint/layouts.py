@@ -166,6 +166,21 @@ def fit_size(text: str, width: float, height: float, ceiling: float, floor: floa
     return float(floor)
 
 
+def long_formula(latex: str) -> bool:
+    """A formula whose longest line shows more than 24 symbols once commands and braces are dropped, too wide to read
+    in half the slide (the log loss sum is; z = β0 + β1x1 + β2x2 is not)."""
+    lines = re.split(r"\\\\", latex)
+    return max((len(re.sub(r"\\[A-Za-z]+|[{}^_\s&]", "", line)) for line in lines), default=0) > 24
+
+
+def text_height(text: str, width: float, size: float, *, bullets: bool = False) -> float:
+    """Inches the text takes at this size in a box `width` inches wide, by fit_size's estimate."""
+    usable = width - (size / 72 if bullets else 0)
+    capacity = max(1, int(usable * 72 / (size * 0.55)))
+    lines = sum(max(1, math.ceil(len(line) / capacity)) for line in (text.splitlines() or [""]))
+    return lines * size * 1.2 / 72
+
+
 def table_size(rows: list[list[str]], width: float, ceiling: float, floor: float = 12) -> float:
     """Largest font size (points) at which the longest word of every column fits on one line of its cell.
 
@@ -269,6 +284,7 @@ def layout_slide(
             }
         )
     theme = deck.theme
+    plain = theme.frame == "plain"
     title = draft.title.strip()[:150]
     role = draft.layout
     cover = role in ("title", "section")
@@ -299,8 +315,8 @@ def layout_slide(
     column_offset = 0.0  # How far short points moved down to the middle; a second column of points moves with them.
     background = None
     if cover:
-        # Covers and section dividers: a full accent background with light type.
-        background = theme.accent
+        # Covers and section dividers: a full accent background with light type; the plain frame uses its deep ink.
+        background = theme.ink if plain else theme.accent
         light = "#FFFFFF"
         # A section divider is its name alone, centered, as in the AUB template; the cover sets title and course left.
         divider = role == "section" and not has_visual
@@ -355,8 +371,13 @@ def layout_slide(
             cards_ = bool(
                 points and not has_visual and cards and card_role and 2 <= len(points) <= 4 and max(map(len, points)) <= 140
             )
+            # The plain frame keeps columns for takeaways and short phrases; full sentences read as a paragraph.
+            if plain and role != "summary" and points and max(map(len, points)) > 60:
+                cards_ = False
             # The panel narrows the text column, so it is kept for short definition-style text; dense text gets the band.
-            return cards_, role == "content" and 0 < sum(map(len, points)) <= 520 and not has_visual and not cards_ and not quiz
+            # The plain frame has no panel: its title always sits at the top left.
+            panel_ = role == "content" and 0 < sum(map(len, points)) <= 520 and not has_visual and not cards_ and not quiz
+            return cards_, panel_ and not plain
 
         as_cards, panel = arrangement()
         # A slide's central value ("−71%", "7.2 → 1.9") is set large above the points that interpret it, the way a
@@ -368,7 +389,17 @@ def layout_slide(
             as_cards, panel = arrangement()
         white = "#FFFFFF"
         heading = Style(font=theme.font, color=white, bold=True, fill=theme.accent)
-        if panel:
+        if plain:
+            # The title alone, in bold ink at the top left, with no band, header or rule around it.
+            size = fit_size(title, 11.85 * sx, 1.0 * sy, theme.heading_size, 20)
+            elements = [
+                Text(
+                    **bounds(0.72, 0.42, 11.85, 1.0),
+                    text=title,
+                    style=heading.model_copy(update={"size": size, "color": theme.ink, "fill": None}),
+                )
+            ]
+        elif panel:
             size = fit_size(title, 3.75 * sx - 0.6, 4.2 * sy, theme.heading_size, 20)
             elements = [Text(**bounds(0.15, 1.12, 3.75, 6.38), text=title, style=heading.model_copy(update={"size": size}))]
         else:
@@ -381,10 +412,17 @@ def layout_slide(
                 )
             ]
         chrome = {"locked": True}
-        elements.append(
-            Shape(**bounds(0, 0, 13.333, 1.10), shape="rect", allow_overlap=True, **chrome, style=Style(fill=white, stroke=white))
-        )
-        if deck.course.strip():
+        if not plain:
+            elements.append(
+                Shape(
+                    **bounds(0, 0, 13.333, 1.10),
+                    shape="rect",
+                    allow_overlap=True,
+                    **chrome,
+                    style=Style(fill=white, stroke=white),
+                )
+            )
+        if deck.course.strip() and not plain:
             elements.append(
                 Text(
                     **bounds(0.45, 0.36, 6.3, 0.42),
@@ -393,7 +431,7 @@ def layout_slide(
                     style=Style(font=theme.font, size=16, bold=True, color=theme.accent),
                 )
             )
-        if deck.title.strip():
+        if deck.title.strip() and not plain:
             elements.append(
                 Text(
                     **bounds(6.95, 0.30, 5.9, 0.36),
@@ -409,13 +447,17 @@ def layout_slide(
         if kicker:
             elements.append(
                 Text(
-                    **bounds(0.30, 2.13, 6.0, 0.28),
+                    **(bounds(0.72, 1.45, 6.0, 0.28) if plain else bounds(0.30, 2.13, 6.0, 0.28)),
                     text=kicker,
                     **chrome,
-                    style=Style(font=theme.font, size=14, bold=True, color=tint(theme.ink, 0.35)),
+                    style=Style(font=theme.font, size=14, bold=True, color=theme.accent if plain else tint(theme.ink, 0.35)),
                 )
             )
-        top, bottom = (1.50, 6.95) if panel else (2.45 if kicker else 2.30, 6.95)
+        if plain:
+            top, bottom = (1.85 if kicker else 1.65), 6.95
+        else:
+            top, bottom = (1.50, 6.95) if panel else (2.45 if kicker else 2.30, 6.95)
+        callout_h = 1.25 if plain else 1.0  # Room the central value takes above the points.
         if quiz:
             # The question, any table or figure it refers to, then one boxed option each. Students read the
             # evidence before the choices, so a visual sits above the options at full width, never beside them,
@@ -485,7 +527,32 @@ def layout_slide(
             # White cards with centered text, as in the template; takeaways get an accent border and a number.
             stroke = theme.accent if role == "summary" else "#D9D9D9"
             sizes = [fit_size(point, card_w * sx - 0.5, card_h * sy - 0.6, min(24, text_size), 16) for point in points]
-            for index, point in enumerate(points):
+            if plain:
+                # No boxes: each point is a left-aligned column of text, level with its neighbours, and the group sits
+                # in the middle of the slide. Takeaways keep their number, large in the accent color.
+                number_h = 0.75 if role == "summary" else 0.0
+                text_h = max(text_height(point, card_w * sx, min(sizes)) / sy + 0.1 for point in points)
+                block = number_h + text_h
+                first_y = top + max(0.0, (bottom - top - rows * block - gap * (rows - 1)) / 2)
+                for index, point in enumerate(points):
+                    column, row = index % columns, index // columns
+                    x_, y_ = 0.72 + column * (card_w + gap), first_y + row * (block + gap)
+                    if number_h:
+                        elements.append(
+                            Text(
+                                **bounds(x_, y_, card_w, number_h),
+                                text=f"{index + 1:02d}",
+                                style=body.model_copy(update={"size": 36, "bold": True, "color": theme.accent}),
+                            )
+                        )
+                    elements.append(
+                        Text(
+                            **bounds(x_, y_ + number_h, card_w, text_h),
+                            text=point,
+                            style=body.model_copy(update={"size": min(sizes)}),
+                        )
+                    )
+            for index, point in enumerate([] if plain else points):
                 column, row = index % columns, index // columns
                 elements.append(
                     Shape(
@@ -499,7 +566,16 @@ def layout_slide(
                 )
         elif points:
             width = 5.45 if has_visual else 11.85
-            value = "\n".join(points)[:2200]
+            # In the plain frame a few full sentences read as a short paragraph each, separated by a blank line and
+            # without bullets; a list of fragments, an exercise or references stay a bulleted list.
+            prose = (
+                plain
+                and role not in ("exercise", "references")
+                and len(points) <= 4
+                and all(re.search(r"[.?!][\"')\]]*$", point) for point in points)
+            )
+            bullets = not prose
+            value = ("\n\n" if prose else "\n").join(points)[:2200]
             if role == "exercise":
                 elements.append(
                     Shape(
@@ -519,17 +595,25 @@ def layout_slide(
                 text_top = top
                 if callout:
                     callout_box = text_box(
-                        callout, 0.72, top + 0.05, width, 0.85, ceiling=44, floor=24, bold=True, color=theme.accent
+                        callout,
+                        0.72,
+                        top + 0.05,
+                        width,
+                        callout_h - 0.15,
+                        ceiling=60 if plain else 44,
+                        floor=24,
+                        bold=True,
+                        color=theme.accent,
                     )
                     elements.append(callout_box)
-                    text_top = top + 1.0
+                    text_top = top + callout_h
                 text_h = bottom - text_top - 0.05
                 shares = draft.latex and any((image_id, draft.nodes, draft.code, draft.table, draft.series))
                 formula_h = visual_need("equation", draft.latex, 0, 0, 0)
 
                 def estimated(across: float) -> float:
                     """Height of the points at full size (fit_size's model), plus breathing room."""
-                    capacity = max(1, int((across * sx - text_size / 72) * 72 / (text_size * 0.55)))
+                    capacity = max(1, int((across * sx - (text_size / 72 if bullets else 0)) * 72 / (text_size * 0.55)))
                     lines = sum(max(1, math.ceil(len(line) / capacity)) for line in value.splitlines())
                     return lines * text_size * 1.2 / 72 / sy + 0.25
 
@@ -543,16 +627,24 @@ def layout_slide(
                     if beside < 13 and below >= 2.4 and diagram_text_size(draft, 11.85 * sx, below * sy, compact.size) > beside:
                         width, used, text_h = 11.85, full, full
                         wide_y = text_top + 0.05 + full + 0.25
+                visuals = [v for v in (image_id, draft.nodes, draft.code, draft.latex, draft.table, draft.series) if v]
+                wide_table = draft.table and max(map(len, draft.table)) >= 4
+                if plain and wide_y is None and len(visuals) == 1 and (wide_table or long_formula(draft.latex)):
+                    # A table of four or more columns, or a long formula, is unreadable in the right half; the plain
+                    # frame sets it at full width under the points, as a typeset deck does.
+                    full = estimated(11.85)
+                    width, used, text_h = 11.85, full, full
+                    wide_y = text_top + 0.05 + full + 0.25
                 if shares and used + 0.25 + formula_h <= text_h:
                     # A formula sharing the right column with a table or figure gets squeezed; when the points
                     # are short it reads well under them instead, the way a lecture derives it from the text.
                     formula_left = True
-                    elements.append(text_box(value, 0.72, text_top + 0.05, width, used, ceiling=text_size, bullets=True))
+                    elements.append(text_box(value, 0.72, text_top + 0.05, width, used, ceiling=text_size, bullets=bullets))
                     elements.append(
                         Equation(
                             **bounds(0.72, text_top + 0.05 + used + 0.25, width, min(formula_h, text_h - used - 0.25)),
                             latex=draft.latex,
-                            style=body.model_copy(update={"stroke": theme.accent}),
+                            style=body.model_copy(update={"stroke": None if plain else theme.accent}),
                         )
                     )
                 else:
@@ -561,8 +653,14 @@ def layout_slide(
                     # itself with the points below; a diagram set under the points starts right after them.
                     offset = 0.0
                     beside = [image_id, draft.nodes, draft.series, secondary]
-                    if wide_y is None and any(beside) and not any((draft.table, draft.code, draft.latex)):
-                        group = (1.0 if callout else 0.0) + used
+                    centred = any(beside) and not any((draft.table, draft.code, draft.latex))
+                    if plain:
+                        # The plain frame also centres text on its own, and the points beside a lone formula, as
+                        # Beamer's centred columns do.
+                        lone_formula = draft.latex and not any((*beside, draft.table, draft.code))
+                        centred = centred or not has_visual or bool(lone_formula)
+                    if wide_y is None and centred:
+                        group = (callout_h if callout else 0.0) + used
                         if secondary and not any((image_id, draft.nodes, draft.series)):
                             # Two columns of points (a comparison or the closing slide) share one top line.
                             group = max(group, visual_need("secondary", secondary, 6.10 * sx, 0, 0) / sy)
@@ -574,7 +672,9 @@ def layout_slide(
                         callout_box.y += offset * sy
                     height = used + 0.2 if offset else text_h
                     elements.append(
-                        text_box(value, 0.72, text_top + 0.05 + offset, width, height, ceiling=text_size, floor=14, bullets=True)
+                        text_box(
+                            value, 0.72, text_top + 0.05 + offset, width, height, ceiling=text_size, floor=14, bullets=bullets
+                        )
                     )
         x, width = (6.52, 6.10) if points else (0.75, 11.85)
         content_y, content_h = top + 0.05, bottom - top - 0.05
@@ -650,16 +750,31 @@ def layout_slide(
                 line_height = compact.size * 1.30 / 72
                 obj.height = min(obj.height, (0.32 + line_height * (payload.count("\n") + 1)) * sy)
             elif kind == "equation":
-                # The renderer frames the formula in the accent color, as the template boxes its key equations.
-                obj = Equation(**block, latex=payload, style=body.model_copy(update={"stroke": theme.accent}))
+                # The renderer frames the formula in the accent color, as the template boxes its key equations. The
+                # plain frame sets it unframed, at about display size in the middle of its block, not stretched to fill.
+                frame = None if plain else theme.accent
+                obj = Equation(**block, latex=payload, style=body.model_copy(update={"stroke": frame}))
+                if plain and not cover:
+                    natural = min(
+                        obj.height, (0.9 if wide_y is not None else 1.2) * visual_need("equation", payload, 0, 0, 0) * sy
+                    )
+                    if wide_y is None:
+                        obj.y += (obj.height - natural) / 2  # Under the points it follows them; beside, it centres.
+                    obj.height = natural
             elif kind == "table":
                 # Short cells center, as in the template; prose cells read better left-aligned.
-                short = max((len(str(cell)) for row in payload for cell in row), default=0) <= 24
+                # The plain frame rules the table like a typeset paper's: text left and numbers right, so no centring.
+                short = max((len(str(cell)) for row in payload for cell in row), default=0) <= 24 and not plain
                 obj = Table(
                     **block,
                     rows=payload,
+                    rules="lines" if plain else "grid",
                     style=compact.model_copy(
-                        update={"size": float(table_font), "align": "center" if short else "left", "stroke": theme.accent}
+                        update={
+                            "size": float(table_font),
+                            "align": "center" if short else "left",
+                            "stroke": theme.ink if plain else theme.accent,
+                        }
                     ),
                 )
                 natural = table_height(payload, block["width"], table_font)
@@ -754,6 +869,16 @@ def blank_slide(deck: DeckSpec, title: str = "Untitled slide") -> Slide:
 
 def default_theme(style: str) -> Theme:
     themes = {
+        # Deep ink on white with one teal accent, after the user's favourite Beamer deck.
+        "clean": Theme(
+            name="Clean",
+            ink="#10233E",
+            accent="#00756D",
+            background="#FFFFFF",
+            heading_size=34,
+            body_size=22,
+            frame="plain",
+        ),
         "seminar": Theme(name="Seminar", font="Georgia", accent="#214B61", background="#F9FCFD", heading_size=36),
         "high-contrast": Theme(
             name="High Contrast", accent="#351576", ink="#121212", background="#FFFFFF", heading_size=38, body_size=25

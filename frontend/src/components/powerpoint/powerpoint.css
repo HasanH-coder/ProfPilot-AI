@@ -363,6 +363,9 @@
 .ppt-slide-table :is(th, td) { padding: 0.19em; border: 1px solid #8c8c8c; font: inherit; background: #fff; }
 .ppt-slide-table th { color: #fff; font-weight: 700; }
 .ppt-slide-table tbody tr:nth-child(even) td { background: #e4e4e4; }
+.ppt-slide-table-ruled { border-top: 1.5pt solid var(--ppt-rule); border-bottom: 1.5pt solid var(--ppt-rule); }
+.ppt-slide-table-ruled :is(th, td), .ppt-slide-table-ruled tbody tr:nth-child(even) td { border: 0; background: transparent; }
+.ppt-slide-table-ruled th { color: inherit; border-bottom: 0.75pt solid var(--ppt-rule); }
 .ppt-equation-frame { display: block; padding: 0.4em 0.6em; border: 2px solid; }
 .ppt-chart-svg, .ppt-diagram, .ppt-diagram svg, .ppt-line svg { width: 100%; height: 100%; }
 .ppt-diagram, .ppt-line { position: relative; width: 100%; height: 100%; }

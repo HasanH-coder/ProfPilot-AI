@@ -9,6 +9,7 @@ import adaptorModule from "mathjax-full/js/adaptors/liteAdaptor.js";
 import htmlModule from "mathjax-full/js/handlers/html.js";
 import "mathjax-full/js/input/tex/ams/AmsConfiguration.js";
 import { diagramGeometry } from "../src/lib/powerpoint/diagram.mjs";
+import { columnAligns } from "../src/lib/powerpoint/table.mjs";
 
 const hex = (color) => color?.slice(1);
 const position = ({ x, y, width: w, height: h, rotation = 0 }) => ({ x, y, w, h, rotate: rotation });
@@ -150,6 +151,23 @@ function renderObject(slide, element, assets, theme) {
       drawDiagram(slide, element, bounds);
       break;
     case "table":
+      if (element.rules === "lines") {
+        // A typeset table: rules above and under the header and under the last row, no fills, text left and
+        // numeric columns right (the same rule as preview.py's column_aligns and the editor canvas).
+        const aligns = columnAligns(element.rows);
+        const rule = (pt) => ({ type: "solid", pt, color: hex(element.style.stroke ?? element.style.color) });
+        const none = { type: "none" };
+        const last = element.rows.length - 1;
+        slide.addTable(element.rows.map((row, index) => row.map((text, column) => ({
+          text, options: {
+            bold: index === 0, align: aligns[column],
+            border: [index === 0 ? rule(1.5) : none, none, index === 0 ? rule(0.75) : index === last ? rule(1.5) : none, none],
+          },
+        }))), {
+          ...bounds, ...format, margin: 4, autoPage: false, rowH: bounds.h / element.rows.length, valign: "middle",
+        });
+        break;
+      }
       // The template's table: an accent header row in white bold type, then white and light gray rows.
       slide.addTable(element.rows.map((row, index) => row.map((text) => ({
         text, options: index === 0

@@ -108,7 +108,7 @@ export function CreatePresentation({ mode, options, onClose, onCreate }:
           </select></Field>
           {!course && <Field label="Course name and code"><Input name="course_name" maxLength={250} placeholder="e.g. CMPS 272 · Operating Systems" /></Field>}
           <Field label="Slide template"><select name="template" defaultValue={full ? "profile" : "academic"}>
-            <option value="academic">AUB Academic</option><option value="seminar">Seminar</option>
+            <option value="academic">AUB Academic</option><option value="clean">Clean</option><option value="seminar">Seminar</option>
             <option value="high-contrast">High Contrast</option><option value="profile">My presentation profile</option>
           </select></Field>
         </div>

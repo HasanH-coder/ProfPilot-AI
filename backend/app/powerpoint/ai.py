@@ -253,9 +253,13 @@ PLAN_RULES = """Plan the lecture the way an expert teacher builds a deck: a narr
   item, so the writer can keep them all.
 - Slides are written in parallel batches that see only this plan, so fix what they must agree on here.
   "notation" lists every symbol and technical term the slides use, written as the sources write them, one
-  "symbol: meaning" each ("k: number of clusters", "μ_j: centroid of cluster j"). "running_example" gives the
-  exact data that the worked example and any check reuse: the values, labels, units and starting state, taken
-  from the sources when they have an example. Leave it empty when no slide works through data.
+  "symbol: meaning" each ("k: number of clusters", "μ_j: centroid of cluster j").
+- Build a lecture around one concrete case, the way a good teacher does: the opening question asks about it, the
+  worked slides compute it, later slides interpret it and decide with it, and the summary answers it.
+  "running_example" gives that case's exact data (values, labels, units, starting state) and the results the slides
+  will quote, computed precisely ("4 links, new sender: z = 1, p = 0.731"), so every slide states the same numbers.
+  Take the case from the sources when they have one; otherwise make up a small case in the sources' own domain and
+  call it fictional. Leave it empty only when no slide works through data.
 - Choose the layout by role: title, section (divider before a major part, only in long decks), content, columns
   (comparison), example (a worked example that takes a problem through its steps with numbers; a slide that
   reports a measured result is content), exercise (students act: a quick check or a short task), summary,
@@ -287,9 +291,11 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
 - Otherwise keep the cover typographic. Include the course and "Taught by" only when an instructor name was supplied.
   Do not invent faculty names, endorsements or logos. Reuse the same example through successive stages of a
   calculation. Cite each factual slide from its own source locations, including equations and tables.
-- Slide text is for the audience, not the speaker: at most four points of one line each (under 90 characters),
-  phrased as complete, specific statements with concrete terms, numbers or examples from the sources. No filler
-  ("It is important to note"), no repetition of the title, no points copied from other slides in the plan.
+- Slide text is for the audience, not the speaker: two to four points, each one complete sentence under 120
+  characters with concrete terms, numbers or examples from the sources. Together they read as a short explanation a
+  student can follow without the speaker (the setup, then what it shows), never as labels or fragments; a source's
+  list stays one item per point. Beside a visual, two or three sentences. No filler ("It is important to note"), no
+  repetition of the title, no points copied from other slides in the plan.
 - Keep every item the brief or the sources list for the slide: six decisions are six table rows, and a roadmap keeps
   each of its items. Shorten the wording, never drop or merge items to save space. A table cell states the fact with
   its reason or value ("No admin key: row-level security guards every query"), not a bare label ("Access").
@@ -302,7 +308,10 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
 - The code field holds only real program code in a named programming language. Never draw charts, axes, intervals,
   grids or figures with text characters: use the chart, table or diagram fields, which render natively.
 - Use the plan's notation exactly, with no second symbol for the same quantity. Slides that work through data use
-  the plan's running example with the same values, so each step continues from the previous slide's result.
+  the plan's running example with the same values, so each step continues from the previous slide's result. Quote
+  its stated results exactly, check every number you compute, and when a slide returns to the case (to interpret
+  it, decide with it or sum up) name it the same way ("the email with four links") so students recognise it. The
+  slide that introduces a fictional case says so in one short sentence.
 - Worked examples show the actual numbers and each step. Exercises pose a concrete task students can do in minutes.
 - A quick check is an exercise slide whose points are the question, then three or four options written "a) ...",
   and whose answer field names the right letter. The other options are plausible misconceptions, and the notes say
@@ -625,7 +634,7 @@ def sanitize_draft(
         fields |= {"code": "", "language": ""}
     if draft.answer.strip() and not quiz_parts(draft):
         fields["answer"] = ""  # Without a question and options to mark, the slide stays a plain exercise.
-    if draft.layout == "title" and deck.theme.name == "AUB Academic":
+    if draft.layout == "title" and (deck.theme.name == "AUB Academic" or deck.theme.frame == "plain"):
         # A cited cover may depict the lecture subject without inventing a headline number.
         illustrated = bool(draft.focus or fields["citations"])
         fields.update(

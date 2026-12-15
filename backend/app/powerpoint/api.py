@@ -54,7 +54,7 @@ class NewPresentation(Spec):
     course_id: UUID | None = None
     course: Short = ""
     mode: Literal["blank", "guided", "generate"] = "blank"
-    template: Literal["academic", "seminar", "high-contrast", "profile"] = "academic"
+    template: Literal["academic", "clean", "seminar", "high-contrast", "profile"] = "academic"
 
 
 class Rename(Spec):

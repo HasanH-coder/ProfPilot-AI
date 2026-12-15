@@ -641,6 +641,19 @@ def draw_diagram(draw, canvas: Canvas, element: Diagram):
         )
 
 
+NUMERIC = re.compile(r"^[^A-Za-z]*\d[^A-Za-z]*$")
+
+
+def column_aligns(element: Table) -> list[str]:
+    """A ruled table sets a column right when every body cell is a number ("73.1%", "−3.0", "16/24"), else left;
+    a grid table aligns every cell its own way. render-powerpoint.mjs and canvas.tsx decide the same."""
+    columns = range(len(element.rows[0]))
+    if element.rules != "lines":
+        return [element.style.align for _ in columns]
+    body = element.rows[1:]
+    return ["right" if body and all(NUMERIC.match(row[i].strip()) for row in body) else "left" for i in columns]
+
+
 def draw_table(draw, canvas: Canvas, element: Table, accent: str):
     left, top = canvas.px(element.x), canvas.px(element.y)
     width = canvas.px(element.width) / len(element.rows[0])
@@ -648,13 +661,16 @@ def draw_table(draw, canvas: Canvas, element: Table, accent: str):
     face = font(element.style.font, canvas.pt(element.style.size))
     height = canvas.pt(element.style.size) * LINE
     inset = canvas.pt(4)
+    ruled = element.rules == "lines"
+    aligns = column_aligns(element)
     y = top
     for number, row in enumerate(element.rows):
         row_h = canvas.row_height(element, row)
         fill = (element.style.stroke or accent) if number == 0 else "#FFFFFF" if number % 2 else "#E4E4E4"
         for index, cell in enumerate(row):
             x = left + index * width
-            draw.rectangle([x, y, x + width, y + row_h], fill=fill, outline="#8C8C8C")
+            if not ruled:
+                draw.rectangle([x, y, x + width, y + row_h], fill=fill, outline="#8C8C8C")
             face_now = face_bold if number == 0 else face
             lines = wrap(cell, face_now, max(1.0, width - 2 * inset))
             start = y + (row_h - len(lines) * height) / 2
@@ -662,13 +678,22 @@ def draw_table(draw, canvas: Canvas, element: Table, accent: str):
                 offset = {
                     "center": (width - 2 * inset - face_now.getlength(line)) / 2,
                     "right": width - 2 * inset - face_now.getlength(line),
-                }.get(element.style.align, 0)
+                }.get(aligns[index], 0)
                 draw.text(
                     (x + inset + offset, start + line_number * height),
                     line,
                     font=face_now,
-                    fill="#FFFFFF" if number == 0 else element.style.color,
+                    fill="#FFFFFF" if number == 0 and not ruled else element.style.color,
                 )
+        if ruled:
+            # Three rules: above the header, under it, and under the last row.
+            rule = element.style.stroke or element.style.color
+            right = left + canvas.px(element.width)
+            if number == 0:
+                draw.line([left, y, right, y], fill=rule, width=max(2, round(canvas.pt(1.5))))
+                draw.line([left, y + row_h, right, y + row_h], fill=rule, width=max(1, round(canvas.pt(0.75))))
+            if number == len(element.rows) - 1:
+                draw.line([left, y + row_h, right, y + row_h], fill=rule, width=max(2, round(canvas.pt(1.5))))
         y += row_h
 
 

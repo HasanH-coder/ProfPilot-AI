@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEve
 import { assetBlob } from "@/lib/powerpoint/api";
 import { diagramGeometry } from "@/lib/powerpoint/diagram.mjs";
 import { objectLabels } from "@/lib/powerpoint/editor";
+import { columnAligns } from "@/lib/powerpoint/table.mjs";
 import type { Deck, Geometry, Slide, SlideElement } from "@/lib/powerpoint/types";
 import { cn } from "@/lib/utils";
 
@@ -178,11 +179,23 @@ function SlideObjectView({ item, bounds, scale, urls, accent, generatingImage }:
           <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" />Generating image
         </div>
         : <div className="ppt-slide-image-placeholder" aria-label={item.alt}>{item.alt || "Image"}</div>;
-    case "table": return <table className="ppt-slide-table">
-      <thead><tr>{item.rows[0].map((value, index) => <th key={index}
-        style={{ background: item.style.stroke ?? accent }}>{value}</th>)}</tr></thead>
-      <tbody>{item.rows.slice(1).map((row, index) => <tr key={index}>{row.map((value, cell) => <td key={cell}>{value}</td>)}</tr>)}</tbody>
-    </table>;
+    case "table": {
+      if (item.rules === "lines") {
+        // A typeset table, as the exporter draws it: three rules, no fills, numeric columns right.
+        const aligns = columnAligns(item.rows);
+        const rule = { "--ppt-rule": item.style.stroke ?? item.style.color } as CSSProperties;
+        return <table className="ppt-slide-table ppt-slide-table-ruled" style={rule}>
+          <thead><tr>{item.rows[0].map((value, index) => <th key={index} style={{ textAlign: aligns[index] }}>{value}</th>)}</tr></thead>
+          <tbody>{item.rows.slice(1).map((row, index) => <tr key={index}>{row.map((value, cell) =>
+            <td key={cell} style={{ textAlign: aligns[cell] }}>{value}</td>)}</tr>)}</tbody>
+        </table>;
+      }
+      return <table className="ppt-slide-table">
+        <thead><tr>{item.rows[0].map((value, index) => <th key={index}
+          style={{ background: item.style.stroke ?? accent }}>{value}</th>)}</tr></thead>
+        <tbody>{item.rows.slice(1).map((row, index) => <tr key={index}>{row.map((value, cell) => <td key={cell}>{value}</td>)}</tr>)}</tbody>
+      </table>;
+    }
     case "chart": return <ChartView item={item} accent={accent} />;
     case "diagram": return <DiagramView item={item} bounds={bounds} scale={scale} />;
     case "line":
