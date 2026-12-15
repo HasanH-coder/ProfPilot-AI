@@ -367,6 +367,8 @@ class PresentationJobs:
                     index = len(slides)
                     title = paired_title(outline.items[index - index % 2].title, diagram=bool(index % 2))
                     draft = draft.model_copy(update={"title": title, "layout": "content"})
+                elif not outline.lecture and draft.layout == "example":
+                    draft = draft.model_copy(update={"layout": "content"})  # No "WORKED EXAMPLE" label in a talk.
                 slides.append(layout_slide(deck, draft, image_id=image_id, cards=not request.paired_visuals))
                 if quiz and not request.paired_visuals:
                     slides.append(layout_slide(deck, draft, image_id=image_id, reveal=True))

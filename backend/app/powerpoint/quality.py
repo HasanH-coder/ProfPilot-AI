@@ -217,6 +217,7 @@ REVIEW_WIDTH = 1024  # pixels: four 512 px tiles of a detailed image, readable a
 REVIEW_BATCH = 6  # slides per reviewer call
 MAX_REVIEWED = 40
 TEXT_FLOOR, TABLE_FLOOR, BAND_FLOOR = 14, 12, 20  # smallest sizes the tidy step and the reviewer may set
+LARGEST = 28  # the largest size the reviewer may set, for labels and text it finds too small
 MARGIN = 0.25  # inches a moved or resized object keeps from the slide's edge
 
 
@@ -245,10 +246,13 @@ or touching, text too small to read from the back of a room, a figure or table t
 lopsided slides with a large empty area beside cramped content, and poor contrast. Never judge or change the
 content or its accuracy. Each finding names its slide and, when one object causes it, that object's id.
 Propose one fix per finding, using only the objects' listed geometry in inches:
-- "resize" or "move": new x, y, width, height for the object, inside the slide and clear of the other objects;
-- "font_size": a smaller size, never under 14 pt (12 pt in a table);
+- "resize" or "move": new x, y, width, height for the object, inside the slide and clear of the other objects.
+  A diagram, chart or picture that is too small grows into the slide's empty space; a text object beside it may
+  be moved or narrowed in a second finding to make room;
+- "font_size": a new size for the object's text, or for a chart's or diagram's labels: smaller to fit, never under
+  14 pt (12 pt in a table), or larger, up to 28 pt, when it is too small and its box has room;
 - "shorten": replacement_text that says the same in fewer words, for a body text object only;
-- "none": when no safe layout change helps; say what the professor should change.
+- "none": only when no layout change above helps; say what the professor should change.
 Leave fields a fix does not use null. Mark a finding "major" when students would struggle to read the slide, else
 "minor". Return no findings for slides that look right. A grey box labelled "formula" stands for an equation that
 PowerPoint typesets itself: it is not a defect."""
@@ -321,8 +325,10 @@ def fix(slide: Slide, finding: LayoutFinding, deck: DeckSpec) -> bool:
         element.x, element.y, element.width, element.height = x, y, width, height
         return True
     if finding.action == "font_size":
+        # Smaller to fit, or larger when labels are too small to read: most "too small" findings were left as
+        # warnings while the only size change allowed was down. The slide checks then catch any overflow.
         size = finding.font_size
-        if size is None or not floor(element) <= size < element.style.size:
+        if size is None or not floor(element) <= size <= LARGEST or size == element.style.size:
             return False
         element.style = element.style.model_copy(update={"size": float(size)})
         return True

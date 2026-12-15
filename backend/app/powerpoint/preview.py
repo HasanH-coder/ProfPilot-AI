@@ -320,7 +320,7 @@ def draw_equation(image, draw, canvas: Canvas, element: Equation):
 def draw_chart(draw, canvas: Canvas, element: Chart, accent: str):
     left, top, right, bottom = box(canvas, element)
     palette = [accent, "#486B8A", "#528078", "#BB742E", "#72609C", "#9A5364"]
-    label = font(element.style.font, canvas.pt(min(element.style.size, 14)))
+    label = font(element.style.font, canvas.pt(min(element.style.size, 28)))
     if element.chart == "pie":
         values = element.series[0].values
         total = sum(values) or 1
@@ -332,7 +332,13 @@ def draw_chart(draw, canvas: Canvas, element: Chart, accent: str):
             draw.pieslice([cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2], start, end, fill=palette[index % 6])
             start = end
         return
-    plot_left, plot_bottom = left + canvas.pt(40), bottom - canvas.pt(min(element.style.size, 14) * 2.4)
+    plot_left = left + canvas.pt(40)
+    # PowerPoint wraps a category label inside its slot rather than letting it run into the next one, so the
+    # preview wraps it too (up to three lines): drawn on one line, long labels read as overlapping to the reviewer.
+    slot = (right - plot_left) / len(element.categories)
+    wrapped = [wrap(category, label, max(1.0, slot * 0.92))[:3] for category in element.categories]
+    line_height = canvas.pt(min(element.style.size, 28)) * LINE
+    plot_bottom = bottom - canvas.pt(min(element.style.size, 28) * 1.4) - line_height * max(map(len, wrapped))
     values = [value for series in element.series for value in series.values]
     low, high = min(0.0, *values), max(0.0, *values)
     if element.chart == "threshold":
@@ -343,13 +349,14 @@ def draw_chart(draw, canvas: Canvas, element: Chart, accent: str):
         return plot_bottom - (value - low) / span * (plot_bottom - top - canvas.pt(10))
 
     draw.line([(plot_left, y_of(0)), (right, y_of(0))], fill="#8C8C8C", width=1)
-    count = len(element.categories)
-    slot = (right - plot_left) / count
-    for index, category in enumerate(element.categories):
-        text = category[:18]
-        draw.text(
-            (plot_left + slot * (index + 0.5) - label.getlength(text) / 2, plot_bottom + 4), text, font=label, fill="#4C4445"
-        )
+    for index, lines in enumerate(wrapped):
+        for row, text in enumerate(lines):
+            draw.text(
+                (plot_left + slot * (index + 0.5) - label.getlength(text) / 2, plot_bottom + 4 + row * line_height),
+                text,
+                font=label,
+                fill="#4C4445",
+            )
     shown = element.series[:1] if element.chart == "threshold" else element.series
     if element.chart in ("bar", "threshold"):
         width = slot * 0.6 / len(shown)
@@ -434,9 +441,9 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
     columns = max(node.column for node in element.nodes) + 1
     rows = max(node.row for node in element.nodes) + 1
 
-    def layout(graph_height):
-        w = 0.78 * width / columns
-        h = min(0.97, 0.49 * graph_height / rows)
+    def layout(graph_height, across, down):
+        w = across * width / columns  # As diagram.mjs: the shares of its column and row a box takes.
+        h = min(0.97, down * graph_height / rows)
         font_size = min(fit_estimate(node.label, w - 0.16, h - 0.09, size, BOLD) for node in element.nodes)
         boxes = {
             node.id: {
@@ -506,17 +513,20 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
                 deferred.append((line, index, mx))
         return list(boxes.values()), lines, labels, deferred
 
-    boxes, lines, labels, deferred = layout(height)
-    if deferred:
-        labeled = sum(1 for edge in element.edges if edge.label.strip())
-        legend_columns = max(1, math.floor(width / 2))
-        legend_height = min(height * 0.46, max(0.42, math.ceil(labeled / legend_columns) * 0.34))
+    def build(across, down):
+        """The diagram with these box shares, captions that fit nowhere moved to a numbered legend; also how many
+        moved and the height left for the boxes."""
+        boxes, lines, labels, deferred = layout(height, across, down)
+        if not deferred:
+            return boxes, lines, labels, 0, height
+        legend_columns = max(1, math.floor(width / 2))  # As diagram.mjs: rows for the captions that moved.
+        legend_height = min(height * 0.46, max(0.42, math.ceil(len(deferred) / legend_columns) * 0.34))
         graph_height = height - legend_height
-        boxes, lines, labels, deferred = layout(graph_height)
+        boxes, lines, labels, deferred = layout(graph_height, across, down)
         cell_w = width / legend_columns
         cell_h = (legend_height - 0.04) / max(1, math.ceil(len(deferred) / legend_columns))
-        for slot, (line, index, _) in enumerate(deferred):
-            text = f"{index + 1}. {line['edge'].label}"
+        for slot, (line, _, _) in enumerate(deferred):
+            text = f"{slot + 1}. {line['edge'].label}"  # Numbered as listed, like diagram.mjs.
             labels.append(
                 {
                     "text": text,
@@ -528,13 +538,15 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
                     "legend": True,
                 }
             )
-            marker_w = min(0.22, 0.9 * abs(line["x2"] - line["x1"]) or 0.22)
-            marker_h = min(0.19, 0.9 * abs(line["y2"] - line["y1"]) or 0.19)
+            # As diagram.mjs: only a straight connector's gap limits its marker.
+            level, upright = abs(line["y2"] - line["y1"]) < 0.01, abs(line["x2"] - line["x1"]) < 0.01
+            marker_w = min(0.22, 0.9 * abs(line["x2"] - line["x1"]) or 0.22) if level else 0.22
+            marker_h = min(0.19, 0.9 * abs(line["y2"] - line["y1"]) or 0.19) if upright else 0.19
             x = line["x1"] + (line["x2"] - line["x1"]) * 0.5
             y = line["y1"] + (line["y2"] - line["y1"]) * 0.5
             labels.append(
                 {
-                    "text": str(index + 1),
+                    "text": str(slot + 1),
                     "size": min(9, marker_w * 48, marker_h * 55),
                     "x": max(0, min(width - marker_w, x - marker_w / 2)),
                     "y": max(0, y - marker_h / 2),
@@ -543,7 +555,35 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
                     "marker": True,
                 }
             )
-    return boxes, lines, labels
+        return boxes, lines, labels, len(deferred), graph_height
+
+    # As diagram.mjs: try other box shares and keep the largest label that moves no more captions into the legend
+    # and leaves a visible connector across each gap that one runs straight through.
+    nodes = {node.id: node for node in element.nodes}
+
+    def straight(same: str, other: str) -> bool:
+        return any(
+            edge.source in nodes
+            and edge.target in nodes
+            and getattr(nodes[edge.source], same) == getattr(nodes[edge.target], same)
+            and getattr(nodes[edge.source], other) != getattr(nodes[edge.target], other)
+            for edge in element.edges
+        )
+
+    across_gap = 0.3 if straight("row", "column") else 0.12
+    down_gap = 0.14 if straight("column", "row") else 0.08
+    base = best = build(0.78, 0.58)
+    for across in (0.66, 0.78, 0.86):
+        if columns > 1 and (1 - across) * width / columns < across_gap:
+            continue
+        for down in (0.58, 0.66, 0.74, 0.82):
+            graph = build(across, down)
+            if rows > 1 and (1 - down) * graph[4] / rows < down_gap or graph[3] > base[3]:
+                continue
+            size_now, size_best = graph[0][0]["size"], best[0][0]["size"]
+            if size_now > size_best or size_now == size_best and graph[3] < best[3]:
+                best = graph
+    return best[0], best[1], best[2]
 
 
 def centered_text(draw, canvas: Canvas, family: str, size: float, bold: bool, text: str, rect, ink, align="center"):

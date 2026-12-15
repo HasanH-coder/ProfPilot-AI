@@ -249,15 +249,21 @@ PLAN_RULES = """Plan the lecture the way an expert teacher builds a deck: a narr
   visual (table, chart, diagram, code, equation, image or plain points); and the source locations to draw on, named
   exactly as the excerpts label them ("Page 12", "Slides 3–5"). The summary's brief names the opening problem and
   the answer the lecture reached.
+- When the sources give a list for one slide (decisions, steps, roadmap items, findings), its brief names every
+  item, so the writer can keep them all.
 - Slides are written in parallel batches that see only this plan, so fix what they must agree on here.
   "notation" lists every symbol and technical term the slides use, written as the sources write them, one
   "symbol: meaning" each ("k: number of clusters", "μ_j: centroid of cluster j"). "running_example" gives the
   exact data that the worked example and any check reuse: the values, labels, units and starting state, taken
   from the sources when they have an example. Leave it empty when no slide works through data.
 - Choose the layout by role: title, section (divider before a major part, only in long decks), content, columns
-  (comparison), example (worked example), exercise (students act: a quick check or a short task), summary,
+  (comparison), example (a worked example that takes a problem through its steps with numbers; a slide that
+  reports a measured result is content), exercise (students act: a quick check or a short task), summary,
   references (only if requested).
-  Vary layouts and visuals; never use the same visual type on more than three consecutive slides."""
+  Vary layouts and visuals; never use the same visual type on more than three consecutive slides.
+- When the request is not a lecture (a talk, review, report or seminar), set "lecture" to false. Keep the narrative
+  but plan no example slides, and no quick checks or exercises unless they are asked for; a walkthrough of a case or
+  a demo is content. Close with the conclusions instead of a lesson summary. Set "lecture" to true for a class."""
 
 WRITER_RULES = """Write each assigned slide so it proves its planned message, following its brief.
 - Write a connected lesson. Open with a problem students can actually solve by the end and return to that
@@ -284,8 +290,15 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
 - Slide text is for the audience, not the speaker: at most four points of one line each (under 90 characters),
   phrased as complete, specific statements with concrete terms, numbers or examples from the sources. No filler
   ("It is important to note"), no repetition of the title, no points copied from other slides in the plan.
+- Keep every item the brief or the sources list for the slide: six decisions are six table rows, and a roadmap keeps
+  each of its items. Shorten the wording, never drop or merge items to save space. A table cell states the fact with
+  its reason or value ("No admin key: row-level security guards every query"), not a bare label ("Access").
 - Prefer one strong visual over text when the brief suggests it: tables for comparisons, charts for real numeric data
   only, diagrams for processes and relationships, code for algorithms, equations for formulas.
+- Diagram node labels are at most five words; details belong in the points or the notes. An edge label is a word or
+  two naming the relation, never a number or footnote marker.
+- secondary is a second list of points for a comparison. Beside a chart, table, diagram or picture it may hold one
+  short caption instead. A chart's title is its series name, and sources go in citations, never in the points.
 - The code field holds only real program code in a named programming language. Never draw charts, axes, intervals,
   grids or figures with text characters: use the chart, table or diagram fields, which render natively.
 - Use the plan's notation exactly, with no second symbol for the same quantity. Slides that work through data use
@@ -306,7 +319,9 @@ redrawing the same thing as a chart or diagram, and use at most one figure per s
 beside it, and never describe what the figure does not show. Rebuild tables, formulas and code natively instead."""
 
 PLAN_FIGURES = """The source data lists source_figures: figures cropped from the lecture's own pages. When a slide
-should show one, start the visual part of its brief with "Figure: <location>" (for example "Figure: Page 15")."""
+should show one, start the visual part of its brief with "Figure: <location>" (for example "Figure: Page 15").
+A slide shows one figure, so figures that show different steps, screens or results each get their own slide when
+the request asks for them or the talk discusses each one; do not plan one slide for several figures."""
 
 SHORT_DECK = 12  # Slides. Up to this size the plan is written at low reasoning effort.
 CLAIM_LAYOUTS = {"content", "columns", "example"}  # Roles whose title states the slide's point.
@@ -343,7 +358,8 @@ def check_outline(outline: Outline, count: int, *, paired: bool = False, strict:
             issues.append("Give every slide a distinct one-sentence message.")
         if count >= 5 and outline.items[0].layout != "title":
             issues.append("Start the lecture with a title slide.")
-        if count >= 8 and not {"example", "exercise"} & {item.layout for item in outline.items}:
+        # A lecture practises what it teaches; a talk or review reports, so it is not asked for an example.
+        if outline.lecture and count >= 8 and not {"example", "exercise"} & {item.layout for item in outline.items}:
             issues.append("Include at least one worked example or exercise slide.")
         # A teaching slide's title states its point, which takes a few words; two or three words name a topic.
         labels = [
@@ -397,7 +413,7 @@ async def plan_lecture(
             " ' — Definition and example' and ' — Where and how it happens', respectively. "
             "Reserve every slot for a topic pair. Use the source order when the professor requests it."
         )
-    return await ask(
+    outline = await ask(
         db,
         ai,
         operation="plan",
@@ -413,6 +429,16 @@ async def plan_lecture(
             lambda value: check_outline(value, request.slide_count, paired=request.paired_visuals, strict=False),
         ),
     )
+    return talk_roles(outline)
+
+
+def talk_roles(outline: Outline) -> Outline:
+    """A talk or review has no worked examples: a slide the plan still marks "example" is written as content, so the
+    writers treat it as one and it carries no lecture label."""
+    if outline.lecture:
+        return outline
+    items = [item.model_copy(update={"layout": "content"}) if item.layout == "example" else item for item in outline.items]
+    return outline.model_copy(update={"items": items})
 
 
 PLAIN_TEXT = {"", "text", "txt", "plain", "plaintext", "ascii", "none", "output", "chart", "diagram"}
@@ -589,6 +615,11 @@ def sanitize_draft(
         fields["image_prompt"] = ""
     if draft.plot == "sigmoid":
         fields.update(series=[], categories=[])
+    if any(edge.label and not re.search(r"[^\W\d_]", edge.label) for edge in draft.edges):
+        # An edge label with no letters ("3", "(a)" without the letter, "*") is a footnote marker, not a relation.
+        fields["edges"] = [
+            edge if re.search(r"[^\W\d_]", edge.label) else edge.model_copy(update={"label": ""}) for edge in draft.edges
+        ]
     if text_art(draft):
         # A chart drawn in characters wraps into noise in a code box; the slide reads better without it.
         fields |= {"code": "", "language": ""}

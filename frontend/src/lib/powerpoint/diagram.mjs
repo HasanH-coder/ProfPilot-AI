@@ -4,9 +4,11 @@ export function diagramGeometry(nodes, edges, { width, height, size }) {
   const columns = Math.max(...nodes.map((node) => node.column)) + 1;
   const rows = Math.max(...nodes.map((node) => node.row)) + 1;
 
-  function layout(graphHeight) {
-    const w = 0.78 * width / columns;
-    const h = Math.min(0.97, 0.49 * graphHeight / rows);
+  // `across` and `down` are the shares of its column and row a box takes; the rest is room for connectors and
+  // their captions. Keep in step with preview.py.
+  function layout(graphHeight, across, down) {
+    const w = across * width / columns;
+    const h = Math.min(0.97, down * graphHeight / rows);
     // Every box shares one size, small enough for the longest label, so a diagram reads as one unit.
     const fontSize = Math.min(...nodes.map((node) => fitText(node.label, w - 0.16, h - 0.09, size, BOLD)));
     const boxes = nodes.map((node) => {
@@ -55,29 +57,35 @@ export function diagramGeometry(nodes, edges, { width, height, size }) {
       if (place) labels.push({ ...place, text: edge.label, fontSize });
       else deferred.push({ edge, index, mx, my });
     }
-    return { boxes, lines, labels, deferred };
+    return { boxes, lines, labels, deferred, graphHeight };
   }
 
-  let graph = layout(height);
-  if (graph.deferred.length) {
-    // Reserve a strip for captions that cannot fit near a connector.
-    const labeled = edges.filter((edge) => edge.label.trim()).length;
+  function build(across, down) {
+    let graph = layout(height, across, down);
+    if (!graph.deferred.length) return graph;
+    // Reserve a strip for the captions that cannot fit near a connector: as many rows as they need, not one per
+    // captioned connector, which took a third of a short diagram's height for two one-word captions.
     const legendColumns = Math.max(1, Math.floor(width / 2));
-    const legendHeight = Math.min(height * 0.46, Math.max(0.42, Math.ceil(labeled / legendColumns) * 0.34));
+    const legendHeight = Math.min(height * 0.46, Math.max(0.42, Math.ceil(graph.deferred.length / legendColumns) * 0.34));
     const graphHeight = height - legendHeight;
-    graph = layout(graphHeight);
+    graph = layout(graphHeight, across, down);
     const cellWidth = width / legendColumns;
     const cellHeight = (legendHeight - 0.04) / Math.max(1, Math.ceil(graph.deferred.length / legendColumns));
-    graph.deferred.forEach(({ edge, index, mx }, slot) => {
-      const number = String(index + 1);
+    // Captions are numbered 1, 2, 3 in the order they are listed, not by their connector's position among all the
+    // connectors: a lone "3" on an arrow reads as a stray mark.
+    graph.deferred.forEach(({ edge, mx }, slot) => {
+      const number = String(slot + 1);
       const text = `${number}. ${edge.label}`;
       graph.labels.push({
         text, fontSize: fitText(text, cellWidth - 0.14, cellHeight - 0.02, Math.min(12, size)),
         x: (slot % legendColumns) * cellWidth, y: graphHeight + 0.04 + Math.floor(slot / legendColumns) * cellHeight,
         width: cellWidth - 0.06, height: cellHeight, legend: true,
       });
-      const markerWidth = Math.min(0.22, 0.9 * Math.abs(edge.x2 - edge.x1) || 0.22);
-      const markerHeight = Math.min(0.19, 0.9 * Math.abs(edge.y2 - edge.y1) || 0.19);
+      // A marker fits within a straight connector's gap; on a slanted one it sits across the line at full size.
+      const level = Math.abs(edge.y2 - edge.y1) < 0.01;
+      const upright = Math.abs(edge.x2 - edge.x1) < 0.01;
+      const markerWidth = level ? Math.min(0.22, 0.9 * Math.abs(edge.x2 - edge.x1) || 0.22) : 0.22;
+      const markerHeight = upright ? Math.min(0.19, 0.9 * Math.abs(edge.y2 - edge.y1) || 0.19) : 0.19;
       // Slide the marker along its connector until it clears the captions placed beside other connectors.
       const spots = [0.5, 0.35, 0.65, 0.25, 0.75].map((t) => {
         const x = edge.x1 + (edge.x2 - edge.x1) * t;
@@ -93,8 +101,37 @@ export function diagramGeometry(nodes, edges, { width, height, size }) {
         text: number, fontSize: Math.min(9, markerWidth * 48, markerHeight * 55), ...spot, marker: true,
       });
     });
+    return graph;
   }
-  return { boxes: graph.boxes, lines: graph.lines, labels: graph.labels };
+
+  // Boxes start at 78% of their column and 58% of their row. When the labels would be small, wider, taller or
+  // narrower boxes are tried, and the arrangement with the largest label wins, as long as it moves no more captions
+  // into the legend and keeps a visible length of connector between boxes. A narrower box can leave a caption room
+  // beside its connector, which saves the legend's strip for the boxes. A gap needs that length only where a
+  // connector runs straight across it; elsewhere it just keeps the boxes apart.
+  const boxSize = (graph) => graph.boxes[0].fontSize;
+  const byNode = new Map(nodes.map((node) => [node.id, node]));
+  const straight = (same, other) => edges.some((edge) => {
+    const start = byNode.get(edge.source);
+    const end = byNode.get(edge.target);
+    return start && end && start[same] === end[same] && start[other] !== end[other];
+  });
+  const acrossGap = straight("row", "column") ? 0.3 : 0.12;
+  const downGap = straight("column", "row") ? 0.14 : 0.08;
+  const base = build(0.78, 0.58);
+  let best = base;
+  for (const across of [0.66, 0.78, 0.86]) {
+    if (columns > 1 && (1 - across) * width / columns < acrossGap) continue;
+    for (const down of [0.58, 0.66, 0.74, 0.82]) {
+      const graph = build(across, down);
+      if (rows > 1 && (1 - down) * graph.graphHeight / rows < downGap) continue;
+      if (graph.deferred.length > base.deferred.length) continue;
+      if (boxSize(graph) > boxSize(best) || (boxSize(graph) === boxSize(best) && graph.deferred.length < best.deferred.length)) {
+        best = graph;
+      }
+    }
+  }
+  return { boxes: best.boxes, lines: best.lines, labels: best.labels };
 }
 
 function overlaps(a, b, gap) {

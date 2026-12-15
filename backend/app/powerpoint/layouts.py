@@ -77,6 +77,9 @@ class Outline(Spec):
     # example and the checks reuse from slide to slide. Older plans lack both.
     notation: list[Short] = []
     running_example: Body = ""
+    # False for a talk, review, report or seminar: such a deck has no worked examples or exercises, so none of its
+    # slides carries a lecture label ("WORKED EXAMPLE"). Older plans lack it and were all lectures.
+    lecture: bool = True
 
 
 class Batch(Spec):
@@ -240,6 +243,18 @@ def stack_heights(wants: list[tuple[str, float | None]], free: float, floor: flo
     return heights
 
 
+def diagram_text_size(draft: SlideDraft, width: float, height: float, size: float) -> float:
+    """The point size the exporter gives a diagram's box labels in a width x height area (inches)."""
+    from app.powerpoint.preview import diagram_geometry  # Pillow and fonts load only when a diagram needs them.
+
+    try:
+        diagram = Diagram(x=0, y=0, width=width, height=height, nodes=draft.nodes, edges=draft.edges, style=Style(size=size))
+    except ValueError:
+        return size  # An invalid graph is reported where the slide is built.
+    boxes, _, _ = diagram_geometry(diagram)
+    return min(box["size"] for box in boxes)
+
+
 def layout_slide(
     deck: DeckSpec, draft: SlideDraft, *, image_id=None, slide_id=None, cards: bool = True, reveal: bool = False
 ) -> Slide:
@@ -262,8 +277,8 @@ def layout_slide(
     compact = body.model_copy(update={"size": min(17, body.size)})
     points = [point.strip() for point in draft.points if point.strip()]
     secondary = list(draft.secondary)
-    focus = draft.focus.strip()
-    if focus and not quiz_parts(draft) and focus not in "\n".join([title, *points]):
+    focus = "" if quiz_parts(draft) else draft.focus.strip()
+    if cover and focus and focus not in "\n".join([title, *points]):
         # The writer states the value inside a point; only a value said nowhere else is added as its own line.
         points.insert(0, focus)
     if cover:
@@ -280,6 +295,8 @@ def layout_slide(
 
     has_visual = bool(image_id or draft.nodes or draft.code or draft.latex or draft.table or draft.series or secondary)
     formula_left = False
+    wide_y = None  # Where a diagram set full width under the points starts, in inches.
+    column_offset = 0.0  # How far short points moved down to the middle; a second column of points moves with them.
     background = None
     if cover:
         # Covers and section dividers: a full accent background with light type.
@@ -333,11 +350,22 @@ def layout_slide(
         quiz = quiz_parts(draft)
         text_size = theme.body_size if role != "references" else min(18, theme.body_size)
         card_role = role not in ("exercise", "references")
-        as_cards = bool(
-            points and not has_visual and cards and card_role and 2 <= len(points) <= 4 and max(map(len, points)) <= 140
-        )
-        # The panel narrows the text column, so it is kept for short definition-style text; dense text gets the band.
-        panel = role == "content" and 0 < sum(map(len, points)) <= 520 and not has_visual and not as_cards and not quiz
+
+        def arrangement():
+            cards_ = bool(
+                points and not has_visual and cards and card_role and 2 <= len(points) <= 4 and max(map(len, points)) <= 140
+            )
+            # The panel narrows the text column, so it is kept for short definition-style text; dense text gets the band.
+            return cards_, role == "content" and 0 < sum(map(len, points)) <= 520 and not has_visual and not cards_ and not quiz
+
+        as_cards, panel = arrangement()
+        # A slide's central value ("−71%", "7.2 → 1.9") is set large above the points that interpret it, the way a
+        # stat callout reads; set as a bullet of its own it reads as a stray fragment. Cards and panels have no room
+        # above their text, so there it stays a point, and only when no point already states it.
+        callout = focus if focus and points and not as_cards and not panel and card_role else ""
+        if focus and not callout and focus not in "\n".join([title, *points]):
+            points.insert(0, focus)
+            as_cards, panel = arrangement()
         white = "#FFFFFF"
         heading = Style(font=theme.font, color=white, bold=True, fill=theme.accent)
         if panel:
@@ -452,6 +480,8 @@ def layout_slide(
             rows = 1 if count != 4 else 2
             card_w = (11.9 - gap * (columns - 1)) / columns
             card_h = min(3.2, (bottom - top - gap * (rows - 1)) / rows)
+            # Cards that do not fill the content area sit in its middle, not against the title band.
+            first_y = top + 0.05 + max(0.0, (bottom - top - 0.05 - rows * card_h - gap * (rows - 1)) / 2)
             # White cards with centered text, as in the template; takeaways get an accent border and a number.
             stroke = theme.accent if role == "summary" else "#D9D9D9"
             sizes = [fit_size(point, card_w * sx - 0.5, card_h * sy - 0.6, min(24, text_size), 16) for point in points]
@@ -459,7 +489,7 @@ def layout_slide(
                 column, row = index % columns, index // columns
                 elements.append(
                     Shape(
-                        **bounds(0.70 + column * (card_w + gap), top + 0.05 + row * (card_h + gap), card_w, card_h),
+                        **bounds(0.70 + column * (card_w + gap), first_y + row * (card_h + gap), card_w, card_h),
                         shape="roundRect",
                         text=(f"{index + 1:02d}\n" if role == "summary" else "") + point,
                         style=Style(
@@ -486,29 +516,70 @@ def layout_slide(
             elif panel:
                 elements.append(text_box(value, 4.35, top, 8.45, bottom - top, ceiling=text_size, bullets=True))
             else:
-                text_h = bottom - top - 0.05
+                text_top = top
+                if callout:
+                    callout_box = text_box(
+                        callout, 0.72, top + 0.05, width, 0.85, ceiling=44, floor=24, bold=True, color=theme.accent
+                    )
+                    elements.append(callout_box)
+                    text_top = top + 1.0
+                text_h = bottom - text_top - 0.05
                 shares = draft.latex and any((image_id, draft.nodes, draft.code, draft.table, draft.series))
                 formula_h = visual_need("equation", draft.latex, 0, 0, 0)
-                # Estimated height of the points at full size (fit_size's model), plus breathing room.
-                capacity = max(1, int((width * sx - text_size / 72) * 72 / (text_size * 0.55)))
-                lines = sum(max(1, math.ceil(len(line) / capacity)) for line in value.splitlines())
-                used = lines * text_size * 1.2 / 72 / sy + 0.25
+
+                def estimated(across: float) -> float:
+                    """Height of the points at full size (fit_size's model), plus breathing room."""
+                    capacity = max(1, int((across * sx - text_size / 72) * 72 / (text_size * 0.55)))
+                    lines = sum(max(1, math.ceil(len(line) / capacity)) for line in value.splitlines())
+                    return lines * text_size * 1.2 / 72 / sy + 0.25
+
+                used = estimated(width)
+                if draft.nodes and not any((image_id, draft.code, draft.latex, draft.table, draft.series)):
+                    # A diagram squeezed into the right half sets its labels too small to read; when the points are
+                    # short, they run across the top and the diagram takes the full width below them.
+                    full = estimated(11.85)
+                    below = bottom - (text_top + 0.05 + full + 0.25)
+                    beside = diagram_text_size(draft, 6.10 * sx, (bottom - top - 0.05) * sy, compact.size)
+                    if beside < 13 and below >= 2.4 and diagram_text_size(draft, 11.85 * sx, below * sy, compact.size) > beside:
+                        width, used, text_h = 11.85, full, full
+                        wide_y = text_top + 0.05 + full + 0.25
                 if shares and used + 0.25 + formula_h <= text_h:
                     # A formula sharing the right column with a table or figure gets squeezed; when the points
                     # are short it reads well under them instead, the way a lecture derives it from the text.
                     formula_left = True
-                    elements.append(text_box(value, 0.72, top + 0.05, width, used, ceiling=text_size, bullets=True))
+                    elements.append(text_box(value, 0.72, text_top + 0.05, width, used, ceiling=text_size, bullets=True))
                     elements.append(
                         Equation(
-                            **bounds(0.72, top + 0.05 + used + 0.25, width, min(formula_h, text_h - used - 0.25)),
+                            **bounds(0.72, text_top + 0.05 + used + 0.25, width, min(formula_h, text_h - used - 0.25)),
                             latex=draft.latex,
                             style=body.model_copy(update={"stroke": theme.accent}),
                         )
                     )
                 else:
-                    elements.append(text_box(value, 0.72, top + 0.05, width, text_h, ceiling=text_size, floor=14, bullets=True))
+                    # Two or three short points beside a chart, picture or diagram sit in the middle of the content
+                    # area, level with the visual, instead of at its top over an empty lower half. A table centres
+                    # itself with the points below; a diagram set under the points starts right after them.
+                    offset = 0.0
+                    beside = [image_id, draft.nodes, draft.series, secondary]
+                    if wide_y is None and any(beside) and not any((draft.table, draft.code, draft.latex)):
+                        group = (1.0 if callout else 0.0) + used
+                        if secondary and not any((image_id, draft.nodes, draft.series)):
+                            # Two columns of points (a comparison or the closing slide) share one top line.
+                            group = max(group, visual_need("secondary", secondary, 6.10 * sx, 0, 0) / sy)
+                        room = bottom - top - 0.05
+                        if group + 0.6 < room:
+                            offset = (room - group) / 2
+                            column_offset = offset
+                    if callout and offset:
+                        callout_box.y += offset * sy
+                    height = used + 0.2 if offset else text_h
+                    elements.append(
+                        text_box(value, 0.72, text_top + 0.05 + offset, width, height, ceiling=text_size, floor=14, bullets=True)
+                    )
         x, width = (6.52, 6.10) if points else (0.75, 11.85)
         content_y, content_h = top + 0.05, bottom - top - 0.05
+        if wide_y is not None:
+            x, width, content_y, content_h = 0.75, 11.85, wide_y, bottom - wide_y
         if quiz and has_visual:
             content_y, content_h, width = quiz_visual
             x = 0.72 + (11.85 - width) / 2
@@ -602,6 +673,8 @@ def layout_slide(
                         obj.y += shift
                         obj.height -= shift
                 obj.height = min(obj.height, natural)
+                if not points and len(visual_types) == 1 and not cover and not quiz:
+                    obj.y += (block["height"] - obj.height) / 2  # A table alone sits in the middle of the slide.
             elif kind == "chart":
                 obj = Chart(
                     **block,
@@ -610,12 +683,22 @@ def layout_slide(
                     series=payload,
                     # The accent stroke turns on the renderer's teaching style: a 0-1 axis for probabilities,
                     # light gridlines and a legend that names each series.
-                    style=compact.model_copy(update={"size": 12, "stroke": theme.accent}),
+                    # 14 pt axis labels: the smallest size the deck sets anywhere, readable from the back of a room.
+                    style=compact.model_copy(update={"size": 14, "stroke": theme.accent}),
                 )
             else:
                 value = "\n".join(payload)[:2200]
-                size = fit_size(value, block["width"], block["height"], body.size, 16, bullets=True)
-                obj = Text(**block, text=value, bullets=True, style=body.model_copy(update={"size": size}))
+                if len(visual_types) > 1 and len(payload) <= 2 and max(map(len, payload)) <= 120:
+                    # One or two short lines under a chart, diagram, table or picture name it or give its source:
+                    # a caption, not a second list of points.
+                    size = fit_size(value, block["width"], block["height"], 16, 14)
+                    obj = Text(**block, text=value, style=body.model_copy(update={"size": size, "color": tint(theme.ink, 0.35)}))
+                else:
+                    size = fit_size(value, block["width"], block["height"], body.size, 16, bullets=True)
+                    obj = Text(**block, text=value, bullets=True, style=body.model_copy(update={"size": size}))
+                    if column_offset and len(visual_types) == 1:
+                        obj.y += column_offset * sy
+                        obj.height -= column_offset * sy
             elements.append(obj)
     citations = [Citation(source_id=value.source_id, location=value.location) for value in draft.citations]
     identifiers = {"id": slide_id} if slide_id else {}
