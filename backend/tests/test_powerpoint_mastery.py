@@ -1,12 +1,13 @@
-"""Role-aware layouts, narrative planning rules, graceful degradation, parallel batches and the Gamma backend."""
+"""Role-aware layouts, narrative planning rules, graceful degradation, parallel batches and archived decks."""
 
 import asyncio
 import io
 from uuid import uuid4
 
 import pytest
+from PIL import Image as PillowImage
 from pptx import Presentation
-from pptx.util import Inches, Pt
+from pptx.util import Inches
 
 from app.core.config import settings
 from app.powerpoint.ai import check_drafts, check_outline, lenient, sanitize_draft, text_art
@@ -450,68 +451,135 @@ async def test_a_generated_quick_check_is_followed_by_its_answer(supabase, ai, m
     assert titles[3] == titles[4] == "Slide 4 proves one idea" and len(titles) == 7
 
 
-def gamma_pptx() -> bytes:
-    presentation = Presentation()
-    presentation.slide_width, presentation.slide_height = Inches(13.333), Inches(7.5)
-    for title in ("Evaluating Models", "Accuracy hides class imbalance"):
-        slide = presentation.slides.add_slide(presentation.slide_layouts[5])
-        slide.shapes.title.text = title
-        box = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(8), Inches(2)).text_frame
-        box.text = "Precision and recall"
-        box.paragraphs[0].runs[0].font.size = Pt(24)
+@pytest.mark.anyio
+async def test_gamma_export_preserves_native_layout_and_repairs_older_deck_without_generation(supabase):
+    from app.powerpoint.api import export_bytes
+    from app.powerpoint.assets import create_asset
+    from app.powerpoint.imports import read_objects
+    from app.powerpoint.schema import Slide, Source
+    from app.powerpoint.store import JOBS, create_deck
+
+    native = Presentation()
+    native.slide_width, native.slide_height = Inches(13.333), Inches(7.5)
+    good = native.slides.add_slide(native.slide_layouts[6])
+    good.shapes.add_textbox(Inches(1.5), Inches(1), Inches(8), Inches(1)).text = "Scaling"
+    good.shapes.add_textbox(Inches(1.5), Inches(2), Inches(8), Inches(1)).text = "Add capacity when demand rises."
+    bad = native.slides.add_slide(native.slide_layouts[6])
+    bad.shapes.add_textbox(Inches(1), Inches(1), Inches(8), Inches(1)).text = "Recovery exercise"
+    picture = io.BytesIO()
+    PillowImage.new("RGB", (450, 240), "#ddddff").save(picture, format="PNG")
+    bad.shapes.add_picture(picture, Inches(1), Inches(2), Inches(6), Inches(3))
+    bad.shapes.add_textbox(Inches(1.2), Inches(2.2), Inches(5), Inches(1)).text = "Gamma rewrote the timing."
     stream = io.BytesIO()
-    presentation.save(stream)
-    return stream.getvalue()
+    native.save(stream)
 
-
-class FakeGamma:
-    def __init__(self):
-        self.started = []
-
-    async def start(self, request, title, prompt):
-        self.started.append(prompt)
-        return "gen_123"
-
-    async def wait(self, generation, on_progress=None):
-        if on_progress:
-            await on_progress(50)
-        return {
-            "status": "completed",
-            "exportUrl": "https://exports.gamma.test/deck.pptx",
-            "gamma": {"gammaUrl": "https://gamma.app/docs/x"},
-        }
-
-    async def download(self, url):
-        return gamma_pptx()
+    db = supabase.connect(str(uuid4()))
+    original = await create_asset(db, "Lecture (Gamma).pptx", "style", stream.getvalue(), {"provider": "gamma"})
+    parsed, _, _ = read_objects(stream.getvalue(), original["name"], original["id"])
+    deck = await create_deck(
+        db,
+        DeckSpec(
+            title="Lecture",
+            revision=1,
+            width=parsed.width,
+            height=parsed.height,
+            sources=[Source(id=original["id"], kind="style", title=original["name"])],
+            slides=[
+                Slide(
+                    title="Scaling",
+                    notes="Preserve the authored notes.",
+                    elements=[
+                        Text(x=1, y=1, width=10, height=1, text="Scaling\nAdd capacity when demand rises."),
+                    ],
+                ),
+                Slide(
+                    title="Recovery exercise",
+                    elements=[
+                        Text(x=1, y=1, width=10, height=3, text="Recovery exercise\nIncident | Switchover\nA | 4 minutes"),
+                    ],
+                ),
+            ],
+        ),
+        kind="generation",
+    )
+    await db.insert(
+        JOBS,
+        {
+            "professor_id": db.professor_id,
+            "presentation_id": str(deck.id),
+            "status": "complete",
+            "base_revision": 0,
+            "request": {"engine": "gamma"},
+        },
+    )
+    _, exported = await export_bytes(db, deck.id)
+    output = Presentation(io.BytesIO(exported))
+    assert output.slides[0].shapes[0].left == Inches(1.5)
+    assert "Preserve the authored notes." in output.slides[0].notes_slide.notes_text_frame.text
+    assert not any(shape.shape_type.name == "PICTURE" for shape in output.slides[1].shapes)
+    table = next(shape.table for shape in output.slides[1].shapes if shape.has_table)
+    assert table.cell(1, 1).text == "4 minutes"
+    assert "Gamma rewrote" not in " ".join(shape.text for shape in output.slides[1].shapes if shape.has_text_frame)
+    assert (await export_bytes(db, deck.id))[1] == exported
 
 
 @pytest.mark.anyio
-async def test_gamma_engine_imports_an_editable_deck_without_openai(supabase, ai, monkeypatch):
-    from app.core.errors import InvalidInputError
-    from app.powerpoint.assets import create_asset
-    from app.powerpoint.jobs import JobRequest, PresentationJobs
-    from app.powerpoint.store import JOBS, create_deck, get_deck
+async def test_native_architecture_export_keeps_boundaries_icons_and_numbered_control_flows():
+    from zipfile import ZipFile
 
-    db = supabase.connect(str(uuid4()))
-    deck = await create_deck(db, DeckSpec(title="Models", course="CMPS 262"))
-    material = await create_asset(db, "lecture.txt", "material", b"Accuracy misleads when classes are imbalanced.")
-    request = JobRequest(topic="Model evaluation", slide_count=2, asset_ids=[material["id"]], engine="gamma")
-    monkeypatch.setattr(settings, "gamma_api_key", "")
-    with pytest.raises(InvalidInputError, match="not configured"):
-        await PresentationJobs().start(db, ai, deck.id, request)
+    from app.powerpoint.preview import diagram_geometry, diagram_zones
+    from app.powerpoint.render import render_powerpoint
+    from app.powerpoint.schema import Diagram
 
-    monkeypatch.setattr(settings, "gamma_api_key", "sk-gamma-test")
-    gamma = FakeGamma()
-    runner = PresentationJobs(gamma_client=gamma)
-    job = await runner.start(db, ai, deck.id, request)
-    await asyncio.wait_for(asyncio.gather(*runner.tasks.values()), timeout=90)
-    row = await db.select_one(JOBS, filters=[("id", "eq", job["id"])])
-    assert row["status"] == "complete", row
-    assert len(gamma.started) == 1
-    assert any("gamma.app/docs/x" in warning for warning in row["warnings"])
-    saved = await get_deck(db, deck.id)
-    assert [slide.title for slide in saved.slides] == ["Evaluating Models", "Accuracy hides class imbalance"]
-    assert "Accuracy misleads" in gamma.started[0] and "CMPS 262" in gamma.started[0]
-    assert not ai.calls
-    with pytest.raises(InvalidInputError, match="whole deck"):
-        await runner.start(db, ai, deck.id, request.model_copy(update={"review_outline": True}))
+    deck = deck_of(
+        draft(
+            "A scaling controller adds an instance",
+            points=["The load balancer routes to healthy instances."],
+            nodes=[
+                {"id": "client", "label": "Client laptop", "column": 0, "row": 0, "kind": "client"},
+                {
+                    "id": "balancer",
+                    "label": "Load balancer",
+                    "column": 1,
+                    "row": 0,
+                    "kind": "network",
+                    "groups": ["Cloud environment"],
+                },
+                {
+                    "id": "instance",
+                    "label": "New instance",
+                    "column": 2,
+                    "row": 0,
+                    "kind": "server",
+                    "groups": ["Cloud environment", "Scaling group"],
+                },
+                {
+                    "id": "controller",
+                    "label": "Scaling controller",
+                    "column": 1,
+                    "row": 1,
+                    "kind": "service",
+                    "groups": ["Cloud environment"],
+                },
+            ],
+            edges=[
+                {"source": "client", "target": "balancer", "label": "Sends request", "step": 1},
+                {"source": "controller", "target": "instance", "label": "Starts instance", "flow": "control", "step": 2},
+            ],
+        )
+    )
+    diagram = next(obj for obj in deck.slides[0].elements if isinstance(obj, Diagram))
+    assert diagram.width > deck.width * 0.8
+    boxes, _, labels = diagram_geometry(diagram)
+    assert min(box["size"] for box in boxes) >= 13
+    assert {zone["title"]["text"] for zone in diagram_zones(boxes, diagram.width, diagram.height)} == {
+        "Cloud environment",
+        "Scaling group",
+    }
+    assert any(label["text"] == "2. Starts instance" for label in labels)
+    with ZipFile(io.BytesIO(await render_powerpoint(deck, {}))) as package:
+        slide = package.read("ppt/slides/slide1.xml").decode()
+    assert slide.count("<p:cxnSp>") == 2
+    assert 'prstDash val="dash"' in slide
+    assert "Cloud environment" in slide and "Scaling group" in slide
+    assert "2. Starts instance" in slide

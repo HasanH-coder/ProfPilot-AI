@@ -88,7 +88,7 @@ def preview(text: str, brief: str) -> str:
 
 async def select_evidence(db, ai, request, context: Context, checkpoint, ask) -> None:
     """Use compact, numbered previews. A model can select existing rows but never supply source text."""
-    if not context.excerpts or request.engine == "gamma":
+    if not context.excerpts:
         return
     brief = "\n".join([request.topic, request.instructions, request.objectives])
     rows = context.excerpts

@@ -14,6 +14,7 @@ from pptx.enum.text import PP_ALIGN
 from app.core.errors import InvalidInputError
 from app.db.supabase import Database
 from app.powerpoint.assets import create_asset, verify_office
+from app.powerpoint.preview import contains
 from app.powerpoint.schema import Chart, DeckSpec, Image, Line, Shape, Slide, Source, Style, Table, Text, Theme
 from app.services.document_parsers import PPTX
 
@@ -230,7 +231,10 @@ def read_objects(data: bytes, name: str, asset_id) -> tuple[DeckSpec, dict, list
                     style.fill = _rgb(obj.fill.fore_color)
                 except (AttributeError, TypeError, ValueError):
                     pass
-                slide.elements.append(Shape(**geometry, style=style, shape=geometry_name, text=obj.text[:6000]))
+                if not style.fill and obj.text.strip() and geometry_name == "rect":
+                    slide.elements.append(Text(**geometry, style=style, text=obj.text[:6000]))
+                else:
+                    slide.elements.append(Shape(**geometry, style=style, shape=geometry_name, text=obj.text[:6000]))
             elif obj.has_text_frame and obj.text.strip():
                 style = _text_style(obj, theme, title is not None and title.shape_id == obj.shape_id)
                 slide.elements.append(Text(**geometry, text=obj.text[:6000], style=style))
@@ -238,6 +242,13 @@ def read_objects(data: bytes, name: str, asset_id) -> tuple[DeckSpec, dict, list
                 warnings.append(
                     f"Slide {index}: unsupported object omitted ({obj.shape_type.name if obj.shape_type else 'unknown'})."
                 )
+        for number, item in enumerate(slide.elements):
+            if isinstance(item, Image) and any(
+                isinstance(front, (Text, Shape)) and front.text.strip() and contains(item, front)
+                for front in slide.elements[number + 1 :]
+            ):
+                # The picture is backing for separate PowerPoint labels. It cannot stand alone as an illustration.
+                item.decorative = True
         deck.slides.append(slide)
     warnings.append(
         "Reconstruction approximates theme inheritance, bullets, text runs and master objects. The original file is retained."

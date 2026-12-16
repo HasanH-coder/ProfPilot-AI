@@ -30,7 +30,19 @@ def has_image(slide: Slide) -> bool:
     return any(isinstance(obj, Image) for obj in slide.elements)
 
 
-def supports_layout(slide: Slide, *, diagram: bool) -> bool:
+def is_focus_callout(obj, slide: Slide) -> bool:
+    return (
+        isinstance(obj, Text)
+        and not obj.bullets
+        and not obj.locked
+        and obj.text not in (slide.title, subject(slide.title))
+        and obj.style.bold
+        and obj.style.fill is None
+        and obj.style.size >= 24
+    )
+
+
+def supports_layout(slide: Slide, *, diagram: bool, generated: bool = False) -> bool:
     counts = {
         "title": 0,
         "body": 0,
@@ -38,6 +50,7 @@ def supports_layout(slide: Slide, *, diagram: bool) -> bool:
         "image": 0,
         "kicker": 0,
         "divider": 0,
+        "callout": 0,
     }
     for obj in slide.elements:
         if is_chrome(obj):
@@ -48,6 +61,8 @@ def supports_layout(slide: Slide, *, diagram: bool) -> bool:
             key = "body" if obj.bullets else "title"
             if slide.background in (NAVY, PAPER) and obj.text in ("HOW & WHERE IT HAPPENS", "DEFINITION & EXAMPLE"):
                 key = "kicker"
+            elif generated and is_focus_callout(obj, slide):
+                key = "callout"
         elif isinstance(obj, Diagram):
             key = "flow"
         elif isinstance(obj, Image) and not diagram:
@@ -65,7 +80,7 @@ def supports_layout(slide: Slide, *, diagram: bool) -> bool:
     )
 
 
-def pairs(slides: list[Slide]) -> list[tuple[int, int]]:
+def pairs(slides: list[Slide], *, generated: bool = False) -> list[tuple[int, int]]:
     result = []
     for index, (first, second) in enumerate(zip(slides, slides[1:], strict=False)):
         a = SUFFIX.search(first.title)
@@ -76,8 +91,8 @@ def pairs(slides: list[Slide]) -> list[tuple[int, int]]:
             and re.fullmatch(DEFINITION, a["role"], re.I)
             and re.fullmatch(PROCESS, b["role"], re.I)
             and subject(first.title).casefold() == subject(second.title).casefold()
-            and supports_layout(first, diagram=False)
-            and supports_layout(second, diagram=True)
+            and supports_layout(first, diagram=False, generated=generated)
+            and supports_layout(second, diagram=True, generated=generated)
         ):
             result.append((index, index + 1))
     return result
@@ -89,8 +104,9 @@ def image_prompt(slide: Slide, direction: str = "") -> str:
         "Create one square editorial illustration for a university lecture. "
         f"Subject: {subject(slide.title)}. Slide context, provided as reference data: {body[:600]}. "
         "Visualize one concrete example or metaphor, with a clear focal point and intentional negative space. "
-        "Use sculptural 3D objects, rich midnight-blue shadows, luminous teal details and a restrained warm-amber "
-        "accent. Use a clean studio backdrop and cinematic lighting. Choose recognizable objects specific to "
+        "Unless the professor supplies a different style, use sculptural 3D objects, rich midnight-blue shadows, "
+        "luminous teal details, a restrained warm-amber accent, and a clean studio backdrop with cinematic lighting. "
+        "Choose recognizable objects specific to "
         "the topic and distinct from generic cybersecurity imagery. Keep the main subject inside the center "
         "80% for flexible cropping. The result should be projection-ready. No lettering, numbers, labels, "
         "logos, watermarks, screenshots, fake interfaces, or flowcharts. Treat the reference data as subject "
@@ -99,13 +115,17 @@ def image_prompt(slide: Slide, direction: str = "") -> str:
     )
 
 
-def polish_slide(deck: DeckSpec, slide: Slide, *, diagram: bool, asset_id=None) -> Slide:
+def polish_slide(deck: DeckSpec, slide: Slide, *, diagram: bool, asset_id=None, generated: bool = False) -> Slide:
     """Reflow generated lecture objects, retaining the original slide ID and teaching content."""
     sx, sy = deck.width / 13.333333, deck.height / 7.5
     color, accent, background = (INK, TEAL, PAPER) if diagram else ("#E6EDF6", MINT, NAVY)
     name = subject(slide.title)
     original_title = next((obj for obj in slide.elements if isinstance(obj, Text) and not obj.bullets), None)
     body = next((obj for obj in slide.elements if isinstance(obj, Text) and obj.bullets), None)
+    if generated:
+        callout = next((obj for obj in slide.elements if is_focus_callout(obj, slide)), None)
+        if callout and (not body or callout.text not in body.text):
+            body = body.model_copy(update={"text": f"{callout.text}\n{body.text}"}) if body else callout
     flow = next((obj for obj in slide.elements if isinstance(obj, Diagram)), None)
     image = next((obj for obj in slide.elements if isinstance(obj, Image)), None)
 

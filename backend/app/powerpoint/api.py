@@ -18,13 +18,23 @@ from app.api.deps import get_ai, get_db
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, InvalidInputError, NotFoundError
 from app.db.supabase import Database
-from app.powerpoint.ai import EditRequest, apply_operations, check_outline, generate_image, propose, targets
+from app.powerpoint.ai import (
+    EditRequest,
+    ExpandedInstructions,
+    InstructionBrief,
+    apply_operations,
+    check_outline,
+    expand_instructions,
+    generate_image,
+    propose,
+    targets,
+)
 from app.powerpoint.assets import BUCKET, MAX_UPLOAD, asset_path, create_asset, export_images, read_asset
 from app.powerpoint.context import load_context
-from app.powerpoint.gamma import gamma_enabled
 from app.powerpoint.imports import infer_style, reconstruct
 from app.powerpoint.jobs import JOBS, JobRequest, PolishRequest, cache_key, illustration_plan, presentation_jobs, public_job
 from app.powerpoint.layouts import Outline, blank_slide, default_theme
+from app.powerpoint.legacy_export import render_legacy_export
 from app.powerpoint.live import Progress
 from app.powerpoint.online import import_online, lookup
 from app.powerpoint.render import MIME, render_pdf, render_powerpoint
@@ -88,8 +98,14 @@ async def options(db: Database = Depends(get_db)):
         "image_search": settings.ppt_enable_online_image_search,
         "image_generation": settings.ppt_enable_image_generation,
         "visual_preview": bool(settings.ppt_soffice),
-        "gamma": gamma_enabled(),
     }
+
+
+@router.post("/instructions/expand")
+async def expand_lecture_brief(
+    body: InstructionBrief, db: Database = Depends(get_db), ai: OpenAIService = Depends(get_ai)
+) -> ExpandedInstructions:
+    return await expand_instructions(db, ai, body)
 
 
 @router.get("/course-sources/{course_id}")
@@ -229,9 +245,49 @@ async def export_bytes(db, presentation_id):
     row = await get_row(db, PRESENTATIONS, presentation_id)
     deck = DeckSpec.model_validate(row["deck"])
     if row["change_kind"] == "generation":
+        if content := await legacy_export_bytes(db, deck):
+            return deck, content
         with suppress(NotFoundError):
             return deck, await db.download(BUCKET, asset_path(db, cache_key(deck.id, deck.revision)))
     return deck, await render_powerpoint(deck, await export_images(db, deck.images()))
+
+
+async def legacy_export_bytes(db: Database, deck: DeckSpec) -> bytes | None:
+    sources = [source.id for source in deck.sources if source.kind == "style"]
+    if not sources:
+        return None
+    job = await db.select_one(
+        JOBS,
+        columns="request",
+        filters=[
+            *owned(db, deck.id, key="presentation_id"),
+            ("base_revision", "eq", deck.revision - 1),
+            ("status", "eq", "complete"),
+        ],
+    )
+    if not job or job["request"].get("engine") != "gamma":
+        return None
+    cached = asset_path(db, f"exports/{deck.id}/gamma-v1-{deck.revision}.pptx")
+    with suppress(NotFoundError):
+        return await db.download(BUCKET, cached)
+    assets = await db.select(
+        ASSETS,
+        columns="id,origin",
+        filters=[("professor_id", "eq", db.professor_id), ("id", "in", list(map(str, sources)))],
+    )
+    for asset in assets:
+        if (asset.get("origin") or {}).get("provider") != "gamma":
+            continue
+        try:
+            _, original = await read_asset(db, asset["id"], "style")
+        except NotFoundError:
+            continue
+        if revised := await render_legacy_export(deck, original, asset["id"]):
+            if len(revised) <= MAX_UPLOAD:
+                with suppress(AppError):
+                    await db.upload(BUCKET, cached, revised, MIME)
+            return revised
+    return None
 
 
 @router.get("/presentations/{presentation_id}/export")
@@ -459,7 +515,7 @@ async def continue_job(
     if body:
         if row["status"] != "awaiting_outline":
             raise ConflictError("This job is not awaiting an outline.")
-        request = JobRequest.model_validate(row["request"])
+        request = JobRequest.from_saved(row["request"])
         # The professor's own edits are checked only for what generation needs, not for the planner's style rules:
         # a professor may well title a slide "Silhouette score".
         problems = check_outline(body, request.slide_count, paired=request.paired_visuals, strict=False)
@@ -549,6 +605,10 @@ async def prepare_proposal(db, ai, deck: DeckSpec, body: EditRequest, *, progres
         context.warnings.extend(recovered.warnings)
     profile = await get_preferences(db)
     summary, operations = await propose(db, ai, deck, body, profile, context, progress=progress)
+    return await save_proposal(db, deck, body, summary, operations, context.warnings)
+
+
+async def save_proposal(db, deck, body, summary, operations, warnings):
     candidate = apply_operations(deck, operations, body)
     row = (
         await db.insert(
@@ -568,7 +628,7 @@ async def prepare_proposal(db, ai, deck: DeckSpec, body: EditRequest, *, progres
         "summary": summary,
         "operations": operations,
         "candidate": dump(candidate),
-        "warnings": context.warnings,
+        "warnings": warnings,
     }
 
 
@@ -588,7 +648,11 @@ async def resolve_proposal(
     deck = await get_deck(db, presentation_id)
     if deck.revision != proposal["base_revision"]:
         raise ConflictError("The presentation has changed since this proposal. Request a new edit.")
-    result = apply_operations(deck, proposal["operations"], EditRequest.model_validate(proposal["scope"]))
+    result = apply_operations(
+        deck,
+        proposal["operations"],
+        EditRequest.model_validate({key: value for key, value in proposal["scope"].items() if key != "provider"}),
+    )
     saved = await save_deck(db, result, kind="ai")
     with suppress(AppError):
         await db.delete(PROPOSALS, filters=owned(db, proposal_id))

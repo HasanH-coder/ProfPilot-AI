@@ -8,8 +8,8 @@ from uuid import UUID, uuid4, uuid5
 from pydantic import ValidationError
 from pydantic_core import from_json
 
-from app.powerpoint.layouts import SlideDraft, layout_slide
-from app.powerpoint.schema import Code, DeckSpec, Equation, Shape, Slide, Text
+from app.powerpoint.layouts import SlideDraft, content_elements, layout_slide
+from app.powerpoint.schema import Code, DeckSpec, Diagram, Equation, Shape, Slide, Text
 
 Progress = Callable[[dict], Awaitable[None]]
 
@@ -23,11 +23,21 @@ def partial_object(text: str) -> dict:
 
 
 class SlidePreview:
-    def __init__(self, deck: DeckSpec, selected: list[Slide], scope: str, element_id: UUID | None, emit: Progress):
+    def __init__(
+        self,
+        deck: DeckSpec,
+        selected: list[Slide],
+        scope: str,
+        element_id: UUID | None,
+        emit: Progress,
+        *,
+        quick_edit: bool = False,
+    ):
         self.deck = deck
         self.original = selected[0] if len(selected) == 1 else None
         self.scope = scope
         self.element_id = element_id
+        self.quick_edit = quick_edit
         self.emit = emit
         self.new_slide = uuid4()
         self.last_update = 0.0
@@ -74,12 +84,22 @@ class SlidePreview:
             raw = change.get("draft")
             action = change.get("action", "patch")
             if isinstance(raw, dict) and self.scope != "object" and action in ("patch", "append_objects", "append_slide"):
+                if self.quick_edit and action != "append_objects":
+                    if slide and action == "patch" and raw.get("nodes"):
+                        for index, item in enumerate(slide.elements):
+                            if isinstance(item, Diagram) and not item.locked and str(item.id) == change.get("element_id"):
+                                with suppress(ValidationError):
+                                    slide.elements[index] = Diagram.model_validate(
+                                        {**item.model_dump(), "nodes": raw["nodes"], "edges": raw.get("edges", [])}
+                                    )
+                                break
+                    continue
                 slide_id = self.original.id if self.original and action != "append_slide" else self.new_slide
                 drafted = self.draft(raw, slide_id)
                 if drafted is None:
                     continue
                 if slide and action == "append_objects":
-                    slide.elements.extend(drafted.elements[1 : max(1, 81 - len(slide.elements))])
+                    slide.elements.extend(content_elements(drafted)[: max(0, 80 - len(slide.elements))])
                 elif action == "append_slide" or not slide or not any(item.locked for item in slide.elements):
                     slide = drafted
                 continue
@@ -116,7 +136,9 @@ class SlidePreview:
 
         title = short("title", 150)
         if not title.strip():
-            return None
+            if self.original is None or slide_id != self.original.id:
+                return None
+            title = self.original.title
         try:
             draft = SlideDraft.model_validate(
                 {

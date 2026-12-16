@@ -4,33 +4,16 @@
   gap: 1.25rem;
 }
 .ppt-dashboard { gap: 1.75rem; }
-.ppt-mode-grid, .ppt-deck-grid {
+.ppt-deck-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.85rem;
 }
-.ppt-mode {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 0.8rem;
-  align-items: start;
-  padding: 1rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 120ms, background 120ms;
-}
-.ppt-mode:hover { border-color: var(--primary); background: color-mix(in oklab, var(--card), var(--primary) 3%); }
-.ppt-mode:focus-visible, .ppt-slide-pick:focus-visible, .ppt-image-choice:focus-visible,
+.ppt-slide-pick:focus-visible, .ppt-image-choice:focus-visible,
 .ppt-panel-tabs button:focus-visible, .ppt-deck-title:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-.ppt-mode strong, .ppt-mode small { display: block; }
-.ppt-mode strong { margin-block: 0.12rem 0.28rem; font-size: 0.9rem; }
-.ppt-mode small { color: var(--muted-foreground); font-size: 0.74rem; line-height: 1.5; }
 .ppt-mode-icon {
   display: inline-grid;
   flex: none;
@@ -42,7 +25,6 @@
   background: color-mix(in oklab, var(--primary), var(--card) 87%);
   color: var(--primary);
 }
-.ppt-mode-action { margin-top: 0.25rem; color: var(--muted-foreground); }
 .ppt-library { display: grid; gap: 1rem; }
 .ppt-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .ppt-filters label { min-width: 10rem; }
@@ -281,6 +263,12 @@
 .ppt-slide-grip { display: none; position: absolute; bottom: 0.23rem; left: 0.16rem; color: var(--muted-foreground); }
 .ppt-slide-list-item:hover .ppt-slide-grip { display: block; }
 .ppt-document-pane { display: flex; flex-direction: column; background: var(--muted); }
+.ppt-quick-edit { display: grid; gap: 0.4rem; padding: 0.55rem 0.7rem; border-bottom: 1px solid var(--border); background: var(--card); }
+.ppt-quick-edit-label { display: flex; align-items: center; gap: 0.35rem; font-size: 0.78rem; font-weight: 600; }
+.ppt-quick-edit-label svg { width: 0.9rem; height: 0.9rem; color: var(--primary); }
+.ppt-quick-edit-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.ppt-quick-edit-controls input:not([type=file]) { flex: 1 1 12rem; min-width: 0; height: 2rem; }
+.ppt-quick-edit-file { display: flex; align-items: center; justify-self: start; gap: 0.25rem; max-width: 100%; font-size: 0.75rem; }
 .ppt-stage-scroll { position: relative; display: flex; align-items: flex-start; flex: 1; min-height: 17rem; overflow: auto; padding: 0.85rem; }
 .ppt-stage-width { width: 100%; }
 .ppt-stage-editable { margin: auto; }
@@ -367,6 +355,10 @@
 .ppt-chart-svg, .ppt-diagram, .ppt-diagram svg, .ppt-line svg { width: 100%; height: 100%; }
 .ppt-diagram, .ppt-line { position: relative; width: 100%; height: 100%; }
 .ppt-diagram-node, .ppt-diagram-label { position: absolute; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; text-align: center; }
+.ppt-diagram-zone, .ppt-diagram-zone-title, .ppt-diagram-icon-part { position: absolute; pointer-events: none; }
+.ppt-diagram-zone { border: 1px dashed #65869c; border-radius: 4px; }
+.ppt-diagram-zone-title { font-weight: 650; color: #24455a; line-height: 1; }
+.ppt-diagram svg { position: relative; }
 .ppt-diagram-node { border: 1px solid; border-radius: 0.45em; font-weight: 600; }
 .ppt-diagram-node, .ppt-diagram-label { overflow-wrap: anywhere; white-space: pre-line; line-height: 1.12; }
 .ppt-diagram-legend { text-align: left; justify-items: start; padding-inline: 0.16em; }
@@ -427,7 +419,7 @@ button.ppt-image-choice { cursor: pointer; }
 .ppt-generated-image img { width: min(100%, 20rem); max-height: 20rem; object-fit: contain; }
 
 @media (max-width: 950px) {
-  .ppt-mode-grid, .ppt-deck-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ppt-deck-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 800px) {
   .ppt-studio-grid { grid-template-columns: minmax(6rem, 20%) minmax(0, 1fr); }
@@ -437,7 +429,7 @@ button.ppt-image-choice { cursor: pointer; }
   .ppt-slide-mark { display: block; }
 }
 @media (max-width: 560px) {
-  .ppt-mode-grid, .ppt-deck-grid { grid-template-columns: minmax(0, 1fr); }
+  .ppt-deck-grid { grid-template-columns: minmax(0, 1fr); }
   .ppt-form-grid { gap: 0.45rem; }
   .ppt-toolbar .ppt-zoom { margin-left: 0; }
   .ppt-studio-grid { grid-template-columns: 4.8rem minmax(0, 1fr); }

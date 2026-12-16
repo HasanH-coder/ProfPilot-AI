@@ -148,14 +148,15 @@ export function StudioAssistant({
     <form className="space-y-3" onSubmit={submit}>
       <Field label="Editing scope"><select aria-label="Editing scope" value={currentScope} onChange={(event) => setScope(event.target.value as Scope)}>
         {scopes.map(({ value, label }) => <option key={value} value={value}
-          disabled={value === "object" && !selected || value === "selected" && !marked.length || value === "slide" && !currentId}>{label}</option>)}
+            disabled={value === "object" && !selected || value === "selected" && !marked.length || value === "slide" && !currentId}>
+            {label}</option>)}
       </select></Field>
       <div className="flex flex-wrap gap-1">
         <Button size="xs" variant="outline" type="button" onClick={() => { setScope("new"); setPrompt("Create a new slide about "); }}><FilePlus2 />Draft a slide</Button>
         <Button size="xs" variant="outline" type="button" onClick={() => { setScope("slide"); setPrompt("Add presenter notes with a question for discussion."); }}><Sparkles />Add notes</Button>
       </div>
       <Field label="Your request"><Textarea value={prompt} maxLength={5000} required
-        placeholder="Include a worked example with a diagram…" onChange={(event) => setPrompt(event.target.value)} /></Field>
+        placeholder="Clarify the definition and add a short example…" onChange={(event) => setPrompt(event.target.value)} /></Field>
       <details className="ppt-assistant-details">
         <summary>Slide instructions and attachments</summary>
         <div className="mt-2 space-y-2">

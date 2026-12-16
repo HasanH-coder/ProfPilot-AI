@@ -1,6 +1,6 @@
 "use client";
 
-import { Copy, Download, FilePlus2, FolderOpen, Layers3, PanelTop, Pencil, Plus, Presentation, Search, Settings2, Sparkles, Trash2 } from "lucide-react";
+import { Copy, Download, FolderOpen, PanelTop, Pencil, Presentation, Search, Settings2, Sparkles, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -16,16 +16,10 @@ import { deckPath, download, ppt, presentations, studioPath, upload } from "@/li
 import type { Deck, DeckSummary, Job, Options } from "@/lib/powerpoint/types";
 
 import { SlideCanvas, useSlideImages } from "./canvas";
-import { CreatePresentation, type Mode } from "./create";
+import { CreatePresentation } from "./create";
 import { ProfileDialog } from "./profile";
 import { Busy, Field, optionsDefaults, Problem, ToolButton } from "./shared";
 import "./powerpoint.css";
-
-const modes = [
-  { key: "generate", label: "Generate a lecture", description: "Turn a topic and course materials into a full presentation.", icon: Sparkles },
-  { key: "blank", label: "Blank presentation", description: "Start with a slide and edit it by hand.", icon: FilePlus2 },
-  { key: "guided", label: "Build slide by slide", description: "Guide the AI one slide at a time.", icon: Layers3 },
-] as const;
 
 const isActive = (status?: Job["status"]) => status === "queued" || status === "running";
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
@@ -57,7 +51,7 @@ export function PowerPointDashboard() {
   const router = useRouter();
   const [decks, setDecks] = useState<DeckSummary[] | null>(null);
   const [options, setOptions] = useState<Options>(optionsDefaults);
-  const [mode, setMode] = useState<Mode>();
+  const [createOpen, setCreateOpen] = useState(false);
   const [settings, setSettings] = useState(false);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("");
@@ -110,7 +104,6 @@ export function PowerPointDashboard() {
   function open(deck: Deck, job?: Job) {
     const params = new URLSearchParams();
     if (job) params.set("job", job.id);
-    if (mode === "guided") params.set("guided", "true");
     router.push(`${studioPath}/${deck.id}${params.size ? "?" + params : ""}`);
   }
 
@@ -121,13 +114,7 @@ export function PowerPointDashboard() {
       <Button variant="outline" onClick={() => setSettings(true)}><Settings2 />Presentation settings</Button>
     </div>
 
-    <div className="ppt-mode-grid">
-      {modes.map(({ key, label, description, icon: Icon }) => <button type="button" className="ppt-mode" key={key} onClick={() => setMode(key)}>
-        <span className="ppt-mode-icon"><Icon className="size-5" /></span>
-        <span><strong>{label}</strong><small>{description}</small></span>
-        <Plus className="ppt-mode-action size-4" />
-      </button>)}
-    </div>
+    <Button className="justify-self-start" onClick={() => setCreateOpen(true)}><Sparkles />Generate a PowerPoint</Button>
 
     <div className="ppt-library">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -164,9 +151,8 @@ export function PowerPointDashboard() {
       {!visible ? (error ? <Button variant="outline" onClick={() => void reload()}>Retry</Button> : <Busy />)
         : !visible.length ? <div className="ppt-empty">
           <span className="ppt-mode-icon"><Presentation className="size-6" /></span>
-          <h3 className="font-semibold">{decks?.length ? "No matching presentations" : "Create your first presentation"}</h3>
-          <p className="text-sm text-muted-foreground">{decks?.length ? "Try a different search or filter." : "Start with a blank slide, course materials, or a previous PowerPoint."}</p>
-          {!decks?.length && <Button onClick={() => setMode("blank")}><Plus />New presentation</Button>}
+          <h3 className="font-semibold">{decks?.length ? "No matching presentations" : "No saved presentations"}</h3>
+          {Boolean(decks?.length) && <p className="text-sm text-muted-foreground">Try a different search or filter.</p>}
         </div> : <div className="ppt-deck-grid">
           {visible.map((deck) => <Card size="sm" key={deck.id} className="ppt-deck-card">
             <Link href={studioPath + "/" + deck.id} className="ppt-deck-cover" aria-label={`Open ${deck.title}`}>
@@ -202,7 +188,7 @@ export function PowerPointDashboard() {
         </div>}
     </div>
 
-    {mode && <CreatePresentation mode={mode} options={options} onClose={() => { setMode(undefined); void reload(); }} onCreate={open} />}
+    {createOpen && <CreatePresentation options={options} onClose={() => { setCreateOpen(false); void reload(); }} onCreate={open} />}
     {settings && <ProfileDialog onClose={() => setSettings(false)} />}
     {rename && <Dialog open onOpenChange={(value) => !value && setRename(null)}>
       <DialogContent><DialogHeader><DialogTitle>Rename presentation</DialogTitle></DialogHeader>

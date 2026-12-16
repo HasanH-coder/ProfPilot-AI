@@ -47,11 +47,15 @@ export interface Node {
   label: string;
   column: number;
   row: number;
+  kind?: "component" | "client" | "service" | "server" | "database" | "container" | "network" | "operator";
+  groups?: string[];
 }
 export interface Edge {
   source: string;
   target: string;
   label: string;
+  flow?: "primary" | "control";
+  step?: number;
 }
 export interface Series {
   name: string;
@@ -64,7 +68,7 @@ export type SlideElement = SlideObject & (
   | { type: "equation"; latex: string }
   | { type: "shape"; shape: "rect" | "roundRect" | "ellipse" | "diamond"; text: string }
   | { type: "line" | "connector"; arrow: boolean; flip_x: boolean; flip_y: boolean }
-  | { type: "image"; asset_id: string; alt: string; fit: "contain" | "cover" | "stretch" }
+  | { type: "image"; asset_id: string; alt: string; fit: "contain" | "cover" | "stretch"; decorative?: boolean }
   | { type: "table"; rows: string[][] }
   | { type: "chart"; chart: "bar" | "line" | "pie" | "threshold"; categories: string[]; series: Series[] }
   | { type: "diagram"; nodes: Node[]; edges: Edge[] }
@@ -135,8 +139,6 @@ export interface Options {
   image_search: boolean;
   image_generation: boolean;
   visual_preview: boolean;
-  /** The server has a Gamma API key, so lectures can be generated with Gamma. */
-  gamma?: boolean;
 }
 export interface Profile {
   theme: Theme;

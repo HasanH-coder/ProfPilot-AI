@@ -253,9 +253,19 @@ def box(canvas: Canvas, element) -> tuple[float, float, float, float]:
     return x, y, x + canvas.px(element.width), y + canvas.px(element.height)
 
 
-def arrow(draw, start, end, ink, width):
-    draw.line([start, end], fill=ink, width=width)
+def arrow(draw, start, end, ink, width, dashed=False):
     angle = math.atan2(end[1] - start[1], end[0] - start[0])
+    if dashed:
+        length = math.dist(start, end)
+        for offset in range(0, math.ceil(length), 5 * width):
+            stop = min(length, offset + 3 * width)
+            draw.line(
+                [(start[0] + d * math.cos(angle), start[1] + d * math.sin(angle)) for d in (offset, stop)],
+                fill=ink,
+                width=width,
+            )
+    else:
+        draw.line([start, end], fill=ink, width=width)
     size = 4 * width + 4
     left = (end[0] - size * math.cos(angle - 0.4), end[1] - size * math.sin(angle - 0.4))
     right = (end[0] - size * math.cos(angle + 0.4), end[1] - size * math.sin(angle + 0.4))
@@ -434,24 +444,104 @@ def overlapping(a: dict, b: dict, gap: float) -> bool:
     )
 
 
+# These proportions match the editor and the PowerPoint renderer in diagram.mjs.
+DIAGRAM_GLYPHS = {
+    "client": [(0.06, 0.08, 0.88, 0.62, "outline"), (0.21, 0.80, 0.58, 0.12, "solid")],
+    "service": [(0.09, 0.12, 0.82, 0.76, "outline"), (0.12, 0.28, 0.76, 0.09, "solid")],
+    "server": [(0.11, 0.12, 0.78, 0.30, "outline"), (0.11, 0.53, 0.78, 0.30, "outline")],
+    "database": [
+        (0.12, 0.08, 0.76, 0.32, "ellipse"),
+        (0.12, 0.57, 0.76, 0.32, "ellipse"),
+        (0.12, 0.24, 0.08, 0.48, "solid"),
+        (0.80, 0.24, 0.08, 0.48, "solid"),
+    ],
+    "container": [(0.09, 0.19, 0.82, 0.62, "outline"), (0.29, 0.27, 0.08, 0.46, "solid"), (0.60, 0.27, 0.08, 0.46, "solid")],
+    "network": [(0.07, 0.25, 0.86, 0.49, "outline"), (0.23, 0.43, 0.12, 0.12, "solid"), (0.63, 0.43, 0.12, 0.12, "solid")],
+    "operator": [(0.31, 0.06, 0.38, 0.36, "ellipse"), (0.14, 0.53, 0.72, 0.39, "solid")],
+}
+
+
+def diagram_zones(boxes, width, height):
+    groups = {}
+    for item in boxes:
+        for depth, name in enumerate(item["groups"]):
+            key = tuple(item["groups"][: depth + 1])
+            groups.setdefault(key, (name, depth, []))[2].append(item)
+    zones = []
+    for name, depth, members in sorted(groups.values(), key=lambda group: group[1]):
+        padding = 0.07 if depth else 0.13
+        left = max(0.01, min(box["x"] for box in members) - padding)
+        right = min(width - 0.01, max(box["x"] + box["width"] for box in members) + padding)
+        top = max(0.01, min(box["y"] for box in members) - (0.22 if depth else 0.46))
+        bottom = min(height - 0.01, max(box["y"] + box["height"] for box in members) + padding)
+        zone = {"x": left, "y": top, "width": right - left, "height": bottom - top, "depth": depth}
+        title = {
+            "x": left + 0.08,
+            "y": top + 0.025,
+            "width": zone["width"] - 0.16,
+            "height": 0.18,
+            "text": name,
+            "size": fit_estimate(name, zone["width"] - 0.16, 0.18, 11, BOLD),
+        }
+        if (
+            any(box not in members and overlapping(box, zone, 0.02) for box in boxes)
+            or any(overlapping(box, title, 0.01) for box in boxes)
+            or any(overlapping(other["title"], title, 0.02) for other in zones)
+        ):
+            continue
+        zones.append({**zone, "title": title})
+    return zones
+
+
+def crosses(line, rect):
+    first, last = 0, 1
+    for start, end, low, high in (
+        (line["x1"], line["x2"], rect["x"], rect["x"] + rect["width"]),
+        (line["y1"], line["y2"], rect["y"], rect["y"] + rect["height"]),
+    ):
+        delta = end - start
+        if not delta:
+            if start < low or start > high:
+                return False
+            continue
+        near, far = (low - start) / delta, (high - start) / delta
+        first, last = max(first, min(near, far)), min(last, max(near, far))
+    return first <= last
+
+
 def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dict]]:
     """A port of diagramGeometry (frontend/src/lib/powerpoint/diagram.mjs): boxes, connectors and labels, in inches
     from the diagram's top left corner."""
     width, height, size = element.width, element.height, element.style.size
     columns = max(node.column for node in element.nodes) + 1
     rows = max(node.row for node in element.nodes) + 1
+    group_depth = max(len(node.groups) for node in element.nodes)
+    architecture = (
+        group_depth
+        or any(node.kind in DIAGRAM_GLYPHS for node in element.nodes)
+        or any(edge.step or edge.flow == "control" for edge in element.edges)
+    )
 
     def layout(graph_height, across, down):
         w = across * width / columns  # As diagram.mjs: the shares of its column and row a box takes.
-        h = min(0.97, down * graph_height / rows)
-        font_size = min(fit_estimate(node.label, w - 0.16, h - 0.09, size, BOLD) for node in element.nodes)
+        inset = min(group_depth * 0.23, graph_height * 0.16)
+        body_height = graph_height - inset
+        h = min(0.97, down * body_height / rows)
+
+        def icon_space(node):
+            return 0.48 if node.kind in DIAGRAM_GLYPHS and w >= 0.95 and h >= 0.40 else 0
+
+        font_size = min(fit_estimate(node.label, w - 0.16 - icon_space(node), h - 0.09, size, BOLD) for node in element.nodes)
         boxes = {
             node.id: {
                 "id": node.id,
                 "label": node.label,
                 "row": node.row,
                 "x": (node.column + 0.5) * width / columns - w / 2,
-                "y": (node.row + 0.5) * graph_height / rows - h / 2,
+                "y": inset + (node.row + 0.5) * body_height / rows - h / 2,
+                "groups": node.groups,
+                "kind": node.kind,
+                "icon_space": icon_space(node),
                 "width": w,
                 "height": h,
                 "size": font_size,
@@ -468,9 +558,11 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
             lines.append(
                 {"edge": edge, "x1": x + dx / ratio, "y1": y + dy / ratio, "x2": x + dx - dx / ratio, "y2": y + dy - dy / ratio}
             )
+        zones = diagram_zones(list(boxes.values()), width, graph_height)
         labels, deferred = [], []
         for index, line in enumerate(lines):
-            text = line["edge"].label
+            edge = line["edge"]
+            text = f"{edge.step}. {edge.label}".strip() if edge.step else edge.label
             if not text.strip():
                 continue
             label_size = min(13, size)
@@ -485,7 +577,8 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
             above, below = position(mx - w / 2, my - h - 0.06), position(mx - w / 2, my + 0.07)
             right, left = position(mx + 0.13, my - h / 2), position(mx - w - 0.13, my - h / 2)
             source = boxes[line["edge"].source]
-            if source["row"] == boxes[line["edge"].target]["row"]:
+            same_row = source["row"] == boxes[line["edge"].target]["row"]
+            if same_row:
                 candidates = [
                     above,
                     position(mx - w / 2, source["y"] - h - 0.10),
@@ -496,6 +589,11 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
                 ]
             else:
                 candidates = [above, below, right, left] if horizontal else [right, left, above, below]
+            if architecture and not same_row:
+                for t in (0.34, 0.66):
+                    x = line["x1"] + (line["x2"] - line["x1"]) * t
+                    y = line["y1"] + (line["y2"] - line["y1"]) * t
+                    candidates.extend([position(x + 0.14, y + 0.06), position(x - w - 0.14, y - h - 0.06)])
             place = next(
                 (
                     rect
@@ -504,6 +602,8 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
                     and rect["y"] + h <= graph_height
                     and not any(overlapping(box, rect, 0.08) for box in boxes.values())
                     and not any(overlapping(label, rect, 0.05) for label in labels)
+                    and not any(overlapping(zone["title"], rect, 0.04) for zone in zones)
+                    and (not architecture or not any(crosses(other, rect) for other in lines))
                 ),
                 None,
             )
@@ -526,7 +626,9 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
         cell_w = width / legend_columns
         cell_h = (legend_height - 0.04) / max(1, math.ceil(len(deferred) / legend_columns))
         for slot, (line, _, _) in enumerate(deferred):
-            text = f"{slot + 1}. {line['edge'].label}"  # Numbered as listed, like diagram.mjs.
+            edge = line["edge"]
+            number = edge.step or slot + 1
+            text = f"{number}. {edge.label}".strip()
             labels.append(
                 {
                     "text": text,
@@ -542,16 +644,32 @@ def diagram_geometry(element: Diagram) -> tuple[list[dict], list[dict], list[dic
             level, upright = abs(line["y2"] - line["y1"]) < 0.01, abs(line["x2"] - line["x1"]) < 0.01
             marker_w = min(0.22, 0.9 * abs(line["x2"] - line["x1"]) or 0.22) if level else 0.22
             marker_h = min(0.19, 0.9 * abs(line["y2"] - line["y1"]) or 0.19) if upright else 0.19
-            x = line["x1"] + (line["x2"] - line["x1"]) * 0.5
-            y = line["y1"] + (line["y2"] - line["y1"]) * 0.5
+            spots = []
+            for fraction in (0.5, 0.35, 0.65, 0.25, 0.75):
+                x = line["x1"] + (line["x2"] - line["x1"]) * fraction
+                y = line["y1"] + (line["y2"] - line["y1"]) * fraction
+                spots.append(
+                    {
+                        "x": max(0, min(width - marker_w, x - marker_w / 2)),
+                        "y": max(0, y - marker_h / 2),
+                        "width": marker_w,
+                        "height": marker_h,
+                    }
+                )
+            spot = next(
+                (
+                    rect
+                    for rect in spots
+                    if not any(not label.get("legend") and overlapping(label, rect, 0.03) for label in labels)
+                    and not any(overlapping(box, rect, 0.01) for box in boxes)
+                ),
+                spots[0],
+            )
             labels.append(
                 {
-                    "text": str(slot + 1),
+                    **spot,
+                    "text": str(number),
                     "size": min(9, marker_w * 48, marker_h * 55),
-                    "x": max(0, min(width - marker_w, x - marker_w / 2)),
-                    "y": max(0, y - marker_h / 2),
-                    "width": marker_w,
-                    "height": marker_h,
                     "marker": True,
                 }
             )
@@ -606,14 +724,30 @@ def draw_diagram(draw, canvas: Canvas, element: Diagram):
         return x, y, x + canvas.px(item["width"]), y + canvas.px(item["height"])
 
     ink = element.style.stroke or element.style.color
+    zones = diagram_zones(boxes, element.width, element.height)
+    for zone in zones:
+        draw.rectangle(rect(zone), fill="#E2F0F3" if zone["depth"] else "#F1F7FB", outline="#65869C")
     for line in lines:
         start = (left + canvas.px(line["x1"]), top + canvas.px(line["y1"]))
         end = (left + canvas.px(line["x2"]), top + canvas.px(line["y2"]))
-        arrow(draw, start, end, ink, 2)
+        arrow(draw, start, end, ink, 2, dashed=line["edge"].flow == "control")
+    for zone in zones:
+        title = zone["title"]
+        centered_text(draw, canvas, element.style.font, title["size"], True, title["text"], rect(title), "#24455A", "left")
     for item in boxes:
-        fill = "#086C71" if item["highlight"] else element.style.fill or "#F5EDF0"
+        fill = "#086C71" if item["highlight"] else element.style.fill or ("#EAF3F7" if item["icon_space"] else "#F5EDF0")
+        accent = "#FFFFFF" if item["highlight"] else ink
         draw.rounded_rectangle(rect(item), radius=canvas.px(0.12), fill=fill, outline="#086C71" if item["highlight"] else ink)
         x0, y0, x1, y1 = rect(item)
+        if item["icon_space"]:
+            size = canvas.px(min(0.34, item["height"] * 0.72))
+            x_start, y_start = x0 + canvas.px(0.085), (y0 + y1 - size) / 2
+            for x, y, w, h, kind in DIAGRAM_GLYPHS[item["kind"]]:
+                bounds = (x_start + x * size, y_start + y * size, x_start + (x + w) * size, y_start + (y + h) * size)
+                if kind == "ellipse":
+                    draw.ellipse(bounds, outline=accent)
+                else:
+                    draw.rectangle(bounds, outline=accent, fill=accent if kind == "solid" else fill)
         centered_text(
             draw,
             canvas,
@@ -621,7 +755,7 @@ def draw_diagram(draw, canvas: Canvas, element: Diagram):
             item["size"],
             True,
             item["label"],
-            (x0 + canvas.pt(4), y0, x1 - canvas.pt(4), y1),
+            (x0 + canvas.px(item["icon_space"]) + canvas.pt(4), y0, x1 - canvas.pt(4), y1),
             "#FFFFFF" if item["highlight"] else element.style.color,
         )
     for label in labels:

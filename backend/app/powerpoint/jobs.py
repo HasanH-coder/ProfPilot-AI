@@ -11,14 +11,13 @@ from uuid import UUID, uuid4
 from pydantic import Field
 
 from app.core.config import settings
-from app.core.errors import AIServiceError, AppError, ConflictError, InvalidInputError, RateLimitedError
+from app.core.errors import AppError, ConflictError, InvalidInputError, RateLimitedError
 from app.db.supabase import Database
-from app.powerpoint.ai import ask, current_job, generate_image, lecture_brief, plan_lecture, write_batch
+from app.powerpoint.ai import ask, current_job, generate_image, lecture_brief, plan_lecture, plan_lecture_visuals, write_batch
 from app.powerpoint.assets import BUCKET, asset_path, create_asset, export_images, read_asset
 from app.powerpoint.context import Context, load_context
-from app.powerpoint.gamma import GammaClient, gamma_enabled, gamma_prompt
 from app.powerpoint.illustrated import MAX_ILLUSTRATIONS, has_image, image_prompt, paired_title, pairs, polish_slide
-from app.powerpoint.imports import infer_style, reconstruct
+from app.powerpoint.imports import infer_style
 from app.powerpoint.layouts import OPTION, GenerationRequest, Outline, layout_slide, point_lines, quiz_parts
 from app.powerpoint.quality import review_quality
 from app.powerpoint.render import MIME
@@ -34,6 +33,13 @@ ACTIVE = ("queued", "running", "awaiting_outline")
 
 
 class JobRequest(GenerationRequest):
+    auto_visuals: bool = False
+
+    @classmethod
+    def from_saved(cls, values: dict):
+        # Older PowerPoint jobs stored the generator choice alongside lecture requirements.
+        return cls.model_validate({key: value for key, value in values.items() if key != "engine"})
+
     asset_ids: list[UUID] = Field(default_factory=list, max_length=8)
     course_sources: list[UUID] = Field(default_factory=list, max_length=12)
     style_asset_id: UUID | None = None
@@ -55,7 +61,7 @@ def illustration_plan(deck: DeckSpec) -> dict:
 
 
 def cache_key(presentation_id, revision) -> str:
-    return f"exports/{presentation_id}/v2-{revision}.pptx"
+    return f"exports/{presentation_id}/v3-{revision}.pptx"
 
 
 def public_job(job: dict) -> dict:
@@ -78,10 +84,9 @@ def public_job(job: dict) -> dict:
 
 
 class PresentationJobs:
-    def __init__(self, gamma_client: GammaClient | None = None):
+    def __init__(self):
         self.tasks: dict[str, asyncio.Task] = {}
         self.slots = asyncio.Semaphore(settings.ppt_workers)
-        self.gamma_client = gamma_client
 
     async def start(self, db: Database, ai, presentation_id: UUID, request: JobRequest | PolishRequest) -> dict:
         deck = await get_deck(db, presentation_id)
@@ -97,15 +102,8 @@ class PresentationJobs:
                 raise InvalidInputError(f"This server supports up to {settings.ppt_max_slides} slides per presentation.")
             if request.paired_visuals and (request.slide_count % 2 or request.slide_count > MAX_ILLUSTRATIONS * 2):
                 raise InvalidInputError(f"An illustrated lecture needs an even slide count from 2 to {MAX_ILLUSTRATIONS * 2}.")
-            needs_ai = request.engine != "gamma"
+            needs_ai = True
             needs_images = request.paired_visuals
-            if request.engine == "gamma":
-                if not gamma_enabled():
-                    raise InvalidInputError("Gamma generation is not configured on this server.")
-                if request.paired_visuals or request.review_outline:
-                    raise InvalidInputError(
-                        "Gamma generates the whole deck at once. Turn off the illustrated lecture and outline review."
-                    )
         if needs_images and not settings.ppt_enable_image_generation:
             raise InvalidInputError("AI image generation is disabled on this server.")
         prior = await db.select(
@@ -176,13 +174,18 @@ class PresentationJobs:
         if row["status"] not in ("awaiting_outline", "failed"):
             raise ConflictError("This presentation job is already active or was completed.")
         checkpoint = row["checkpoint"]
+        values = row["request"]
+        if values.get("engine") == "gamma":
+            # Resume is an explicit request for a fresh native generation using the original brief.
+            values = dump(JobRequest.from_saved(values))
+            checkpoint = {}
         if row["status"] == "awaiting_outline":
             checkpoint["outline_approved"] = True
             if outline:
                 checkpoint["outline"] = dump(outline)
         changed = await db.update(
             JOBS,
-            {"status": "queued", "stage": "Queued", "lease": None, "error": None, "checkpoint": checkpoint},
+            {"status": "queued", "stage": "Queued", "lease": None, "error": None, "checkpoint": checkpoint, "request": values},
             filters=[*owned(db, row["id"]), ("status", "eq", row["status"]), ("updated_at", "eq", row["updated_at"])],
         )
         if not changed:
@@ -236,15 +239,28 @@ class PresentationJobs:
                     warnings = []
                     quality_check = False
                 else:
-                    request = JobRequest.model_validate(row["request"])
+                    if row["request"].get("engine") == "gamma":
+                        raise InvalidInputError("This generation used a retired provider. Resume to generate with ProfPilot.")
+                    request = JobRequest.from_saved(row["request"])
+                    if request.auto_visuals:
+                        request = await self._resolve_visuals(db, ai, request, update)
                     result = await self._draft(db, ai, deck, request, checkpoint, update)
                     if result is None:
                         return
                     context, warnings = result
-                    # Gamma decks keep their own review: the course excerpts go only to the chosen provider.
-                    quality_check = request.quality_check and request.engine != "gamma"
+                    quality_check = request.quality_check
                 if isinstance(request, PolishRequest) or request.paired_visuals:
-                    warnings.extend(await self._illustrate(db, ai, deck, request.image_instructions, checkpoint, update))
+                    warnings.extend(
+                        await self._illustrate(
+                            db,
+                            ai,
+                            deck,
+                            request.image_instructions,
+                            checkpoint,
+                            update,
+                            generated=not isinstance(request, PolishRequest),
+                        )
+                    )
                 deck = DeckSpec.model_validate(dump(deck))
                 await update(stage="Rendering the PowerPoint", progress=85)
                 images = await export_images(db, deck.images())
@@ -279,18 +295,40 @@ class PresentationJobs:
                 with suppress(AppError, asyncio.CancelledError):
                     await update(status="failed", stage="Generation failed", error=message, lease=None)
 
+    async def _resolve_visuals(self, db, ai, request, update):
+        mode = "standard"
+        image_direction = request.image_instructions
+        if settings.ppt_enable_image_generation and (
+            request.instructions or image_direction or request.style not in ("", "AUB Academic")
+        ):
+            await update(stage="Planning lecture visuals")
+            plan = await plan_lecture_visuals(db, ai, request)
+            mode = plan.mode
+            image_direction = plan.image_direction or image_direction
+        eligible = request.slide_count % 2 == 0 and request.slide_count <= MAX_ILLUSTRATIONS * 2
+        resolved = request.model_copy(
+            update={
+                "auto_visuals": False,
+                "paired_visuals": mode == "paired" and eligible,
+                "allow_images": mode == "selective" or mode == "paired" and not eligible,
+                "image_instructions": image_direction,
+            }
+        )
+        await update(request=dump(resolved))
+        return resolved
+
     async def _draft(self, db, ai, deck, request, checkpoint, update):
         context = await load_context(
             db,
             request.asset_ids,
             request.course_sources,
             deck.course_id,
-            figures=request.engine != "gamma" and not request.paired_visuals,
+            figures=not request.paired_visuals,
         )
         if context.warnings and not context.excerpts and not context.images:
             raise InvalidInputError(context.warnings[0])
         restrict_pages(context, lecture_brief(request))
-        if context.excerpts and request.engine != "gamma":
+        if context.excerpts:
             await update(stage="Selecting lecture sources", progress=8)
         await select_evidence(db, ai, request, context, checkpoint, ask)
         deck.sources = context.sources
@@ -306,8 +344,6 @@ class PresentationJobs:
             inferred = await asyncio.to_thread(infer_style, data)
             deck.theme = Theme.model_validate(inferred["theme"])
             context.sources.append(Source(id=asset["id"], kind="style", title=asset["name"]))
-        if request.engine == "gamma":
-            return context, await self._gamma(db, deck, request, context, checkpoint, update)
         if not checkpoint.get("outline"):
             await update(stage="Planning the lecture", progress=12)
             outline = await plan_lecture(db, ai, deck, request, profile, context)
@@ -366,7 +402,7 @@ class PresentationJobs:
                 if request.paired_visuals:
                     index = len(slides)
                     title = paired_title(outline.items[index - index % 2].title, diagram=bool(index % 2))
-                    draft = draft.model_copy(update={"title": title, "layout": "content"})
+                    draft = draft.model_copy(update={"title": title})
                 elif not outline.lecture and draft.layout == "example":
                     draft = draft.model_copy(update={"layout": "content"})  # No "WORKED EXAMPLE" label in a talk.
                 slides.append(layout_slide(deck, draft, image_id=image_id, cards=not request.paired_visuals))
@@ -405,45 +441,9 @@ class PresentationJobs:
         stored[figure["id"]] = str(asset["id"])
         return stored[figure["id"]]
 
-    async def _gamma(self, db, deck, request, context, checkpoint, update, client=None):
-        """Generate with Gamma, then import its PPTX so the professor edits it in the studio like any deck."""
-        client = client or self.gamma_client or GammaClient()
-        generation = checkpoint.get("gamma_generation")
-        if not generation:
-            await update(stage="Sending the lecture brief to Gamma", progress=10)
-            generation = await client.start(request, deck.title, gamma_prompt(request, deck.course, context))
-            checkpoint["gamma_generation"] = generation  # A resumed job polls the same generation and spends no credits.
-            await update(checkpoint=checkpoint, progress=14)
-
-        async def progress(percent):
-            await update(stage=f"Gamma is designing the slides · {percent}%", progress=14 + percent * 60 // 100)
-
-        status = await client.wait(generation, progress)
-        if not status.get("exportUrl"):
-            raise AIServiceError("Gamma finished without a PowerPoint export. Open the deck in Gamma to export it.")
-        await update(stage="Importing the Gamma PowerPoint", progress=76)
-        data = await client.download(status["exportUrl"])
-        original = await create_asset(
-            db,
-            (deck.title[:150] or "Gamma lecture") + " (Gamma).pptx",
-            "style",
-            data,
-            {"generated": True, "provider": "gamma", "gamma_url": (status.get("gamma") or {}).get("gammaUrl", "")[:500]},
-        )
-        imported, notes = await reconstruct(db, data, original)
-        deck.slides = imported.slides
-        deck.theme = imported.theme
-        deck.width, deck.height = imported.width, imported.height
-        deck.sources = [*context.sources, *imported.sources]
-        warnings = list(dict.fromkeys([*context.warnings, *notes]))
-        url = (status.get("gamma") or {}).get("gammaUrl")
-        if url:
-            warnings.append(f"Designed with Gamma. The original is in your asset library and at {url[:300]}")
-        return warnings
-
-    async def _illustrate(self, db, ai, deck, direction, checkpoint, update):
-        eligible = pairs(deck.slides)[:MAX_ILLUSTRATIONS]
-        if not eligible:
+    async def _illustrate(self, db, ai, deck, direction, checkpoint, update, *, generated=False):
+        eligible = pairs(deck.slides, generated=generated)[:MAX_ILLUSTRATIONS]
+        if not eligible and not generated:
             raise InvalidInputError("No complete definition and diagram pairs were available to illustrate.")
 
         artwork = checkpoint.setdefault("artwork", {})
@@ -475,8 +475,17 @@ class PresentationJobs:
 
         for first, second in eligible:
             asset = artwork.get(str(first))
-            deck.slides[first] = polish_slide(deck, deck.slides[first], diagram=False, asset_id=UUID(asset) if asset else None)
-            deck.slides[second] = polish_slide(deck, deck.slides[second], diagram=True)
+            deck.slides[first] = polish_slide(
+                deck, deck.slides[first], diagram=False, asset_id=UUID(asset) if asset else None, generated=generated
+            )
+            deck.slides[second] = polish_slide(deck, deck.slides[second], diagram=True, generated=generated)
+        if generated:
+            finished = {first for first, _ in eligible}
+            warnings.extend(
+                f"Slides {index + 1}–{index + 2}: kept the draft layout because the pair could not be illustrated."
+                for index in range(0, len(deck.slides) - 1, 2)
+                if index not in finished
+            )
         return warnings
 
 

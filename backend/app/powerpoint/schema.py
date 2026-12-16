@@ -101,6 +101,7 @@ class Image(ObjectSpec):
     asset_id: UUID
     alt: Short = ""
     fit: Literal["contain", "cover", "stretch"] = "contain"
+    decorative: bool = False
 
 
 class Table(ObjectSpec):
@@ -140,17 +141,25 @@ class Chart(ObjectSpec):
         return self
 
 
+DiagramRole = Literal["component", "client", "service", "server", "database", "container", "network", "operator"]
+DiagramGroup = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+
+
 class DiagramNode(Spec):
     id: Title
     label: Title
     column: int = Field(ge=0, le=7)
     row: int = Field(ge=0, le=7)
+    kind: DiagramRole = "component"
+    groups: list[DiagramGroup] = Field(default_factory=list, max_length=2)
 
 
 class DiagramEdge(Spec):
     source: Title
     target: Title
     label: Short = ""
+    flow: Literal["primary", "control"] = "primary"
+    step: int = Field(default=0, ge=0, le=36)
 
 
 class Diagram(ObjectSpec):

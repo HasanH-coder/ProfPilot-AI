@@ -5,7 +5,7 @@ import { LoaderCircle } from "lucide-react";
 import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 
 import { assetBlob } from "@/lib/powerpoint/api";
-import { diagramGeometry } from "@/lib/powerpoint/diagram.mjs";
+import { diagramGeometry, diagramGlyph } from "@/lib/powerpoint/diagram.mjs";
 import { objectLabels } from "@/lib/powerpoint/editor";
 import type { Deck, Geometry, Slide, SlideElement } from "@/lib/powerpoint/types";
 import { cn } from "@/lib/utils";
@@ -54,23 +54,42 @@ function DiagramView({ item, bounds, scale }: {
 }) {
   const id = useId();
   const { width, height } = bounds;
-  const { boxes, lines, labels } = diagramGeometry(item.nodes, item.edges, { width, height, size: item.style.size });
+  const { boxes, lines, labels, zones } = diagramGeometry(item.nodes, item.edges, { width, height, size: item.style.size });
   const stroke = item.style.stroke ?? item.style.color;
   const placement = (rect: Pick<Geometry, "x" | "y" | "width" | "height">) => ({
     left: rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale,
   });
   return <div className="ppt-diagram">
+    {zones.map((zone, index) => <div key={index} className="ppt-diagram-zone" style={{
+      ...placement(zone), backgroundColor: zone.depth ? "#E2F0F3" : "#F1F7FB",
+    }} />)}
     <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label="Diagram connections">
       <defs><marker id={id} orient="auto" markerWidth="0.12" markerHeight="0.11" refX="0.11" refY="0.055" markerUnits="userSpaceOnUse"
         viewBox="0 0 5 4"><path d="M0 0 L5 2 L0 4 Z" fill={stroke} /></marker></defs>
       {lines.map((line, index) => <line key={index} x1={line.x1} x2={line.x2}
-        y1={line.y1} y2={line.y2} stroke={stroke} strokeWidth="0.020" markerEnd={`url(#${id})`} />)}
+        y1={line.y1} y2={line.y2} stroke={stroke} strokeWidth="0.020"
+        strokeDasharray={line.flow === "control" ? "0.083 0.045" : undefined} markerEnd={`url(#${id})`} />)}
     </svg>
-    {boxes.map((node) => <div className="ppt-diagram-node" key={node.id} style={{
-      ...placement(node), fontSize: node.fontSize * scale / 72, paddingInline: 0.06 * scale,
-      backgroundColor: node.highlight ? "#086C71" : item.style.fill ?? "#F5EDF0",
-      borderColor: node.highlight ? "#086C71" : stroke, color: node.highlight ? "#FFFFFF" : undefined,
-    }}>{node.label}</div>)}
+    {zones.map(({ title }, index) => <div key={index} className="ppt-diagram-zone-title" style={{
+      ...placement(title), fontSize: title.fontSize * scale / 72,
+    }}>{title.text}</div>)}
+    {boxes.map((node) => {
+      const accent = node.highlight ? "#FFFFFF" : stroke;
+      const fill = node.highlight ? "#086C71" : item.style.fill ?? (node.iconSpace ? "#EAF3F7" : "#F5EDF0");
+      return <div key={node.id}>
+        <div className="ppt-diagram-node" style={{
+          ...placement(node), fontSize: node.fontSize * scale / 72,
+          paddingInlineStart: (0.06 + node.iconSpace) * scale, paddingInlineEnd: 0.06 * scale,
+          backgroundColor: fill, borderColor: node.highlight ? "#086C71" : stroke,
+          color: node.highlight ? "#FFFFFF" : undefined,
+        }}>{node.label}</div>
+        {diagramGlyph(node).map((part, i) => <div aria-hidden="true" key={i} className="ppt-diagram-icon-part" style={{
+          ...placement(part), backgroundColor: part.outline ? fill : accent,
+          border: part.outline ? `${Math.max(0.4, 0.015 * scale)}px solid ${accent}` : undefined,
+          borderRadius: part.shape === "ellipse" ? "50%" : part.shape === "roundRect" ? 0.024 * scale : undefined,
+        }} />)}
+      </div>;
+    })}
     {labels.map((label, index) => <div className={cn("ppt-diagram-label", label.legend && "ppt-diagram-legend",
       label.marker && "ppt-diagram-marker")} key={index} style={{
       ...placement(label), fontSize: label.fontSize * scale / 72,

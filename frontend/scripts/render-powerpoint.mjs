@@ -8,7 +8,7 @@ import svgModule from "mathjax-full/js/output/svg.js";
 import adaptorModule from "mathjax-full/js/adaptors/liteAdaptor.js";
 import htmlModule from "mathjax-full/js/handlers/html.js";
 import "mathjax-full/js/input/tex/ams/AmsConfiguration.js";
-import { diagramGeometry } from "../src/lib/powerpoint/diagram.mjs";
+import { diagramGeometry, diagramGlyph } from "../src/lib/powerpoint/diagram.mjs";
 
 const hex = (color) => color?.slice(1);
 const position = ({ x, y, width: w, height: h, rotation = 0 }) => ({ x, y, w, h, rotate: rotation });
@@ -32,34 +32,54 @@ function lineName(connector, flipX, flipY, key) {
   return `prof-pilot-${connector ? "connector" : "line"}-${Number(flipX)}${Number(flipY)}-${key}`;
 }
 
-function addLine(slide, from, to, color, arrow, key) {
+function addLine(slide, from, to, color, arrow, key, dashed = false) {
   slide.addShape("line", {
     x: Math.min(from.x, to.x), y: Math.min(from.y, to.y),
     w: Math.abs(to.x - from.x), h: Math.abs(to.y - from.y),
     objectName: lineName(true, to.x < from.x, to.y < from.y, key),
-    line: { color, width: 1.5, endArrowType: arrow ? "triangle" : "none" },
+    line: { color, width: 1.5, endArrowType: arrow ? "triangle" : "none", dashType: dashed ? "dash" : "solid" },
   });
 }
 
 function drawDiagram(slide, element, options) {
-  const { boxes, lines, labels } = diagramGeometry(element.nodes, element.edges, {
+  const { boxes, lines, labels, zones } = diagramGeometry(element.nodes, element.edges, {
     width: options.w, height: options.h, size: element.style.size,
   });
   const point = (x, y) => ({ x: options.x + x, y: options.y + y });
   const rect = ({ x, y, width: w, height: h }) => ({ ...point(x, y), w, h });
   const lineColor = hex(element.style.stroke ?? element.style.color);
   const format = textFormat({ ...element.style, fill: null });
+  for (const zone of zones) {
+    slide.addShape("rect", {
+      ...rect(zone), fill: { color: zone.depth ? "E2F0F3" : "F1F7FB" },
+      line: { color: "65869C", dashType: "dash", width: 1 },
+    });
+  }
   for (const [index, line] of lines.entries()) {
-    addLine(slide, point(line.x1, line.y1), point(line.x2, line.y2), lineColor, true, `${element.id}-${index}`);
+    addLine(slide, point(line.x1, line.y1), point(line.x2, line.y2), lineColor, true,
+      `${element.id}-${index}`, line.flow === "control");
+  }
+  for (const { title } of zones) {
+    slide.addText(title.text, { ...rect(title), ...format, fontSize: title.fontSize, bold: true, color: "24455A" });
   }
   for (const box of boxes) {
     const bounds = rect(box);
+    const fill = box.highlight ? "086C71" : hex(element.style.fill) ?? (box.iconSpace ? "EAF3F7" : "F5EDF0");
     slide.addShape("roundRect", {
-      ...bounds, radius: 0.12, fill: { color: box.highlight ? "086C71" : hex(element.style.fill) ?? "F5EDF0" },
+      ...bounds, radius: 0.12, fill: { color: fill },
       line: { color: box.highlight ? "086C71" : lineColor, width: 0.9 },
     });
+    const glyphColor = box.highlight ? "FFFFFF" : lineColor;
+    for (const part of diagramGlyph(box)) {
+      slide.addShape(part.shape, {
+        ...rect(part), fill: { color: part.outline ? fill : glyphColor },
+        line: { color: glyphColor, width: part.outline ? 0.8 : 0 },
+      });
+    }
     slide.addText(box.label, {
-      ...bounds, ...format, fontSize: box.fontSize, bold: true, color: box.highlight ? "FFFFFF" : format.color, align: "center", valign: "mid", margin: [0, 4, 0, 4],
+      ...bounds, x: bounds.x + box.iconSpace, w: bounds.w - box.iconSpace,
+      ...format, fontSize: box.fontSize, bold: true, color: box.highlight ? "FFFFFF" : format.color,
+      align: "center", valign: "mid", margin: [0, 4, 0, 4],
     });
   }
   for (const label of labels) {

@@ -36,7 +36,7 @@ class DraftCitation(Spec):
 
 
 class SlideDraft(Spec):
-    title: str
+    title: str = ""
     layout: Layout
     points: list[str]
     secondary: list[str]
@@ -113,7 +113,6 @@ class GenerationRequest(Spec):
     review_outline: bool = False
     personalize: bool = True
     quality_check: bool = True
-    engine: Literal["profpilot", "gamma"] = "profpilot"
 
 
 KICKERS = {"example": "WORKED EXAMPLE", "exercise": "CHECK YOUR UNDERSTANDING", "summary": "KEY TAKEAWAYS"}
@@ -540,7 +539,10 @@ def layout_slide(
                     full = estimated(11.85)
                     below = bottom - (text_top + 0.05 + full + 0.25)
                     beside = diagram_text_size(draft, 6.10 * sx, (bottom - top - 0.05) * sy, compact.size)
-                    if beside < 13 and below >= 2.4 and diagram_text_size(draft, 11.85 * sx, below * sy, compact.size) > beside:
+                    architecture = any(node.groups or node.kind != "component" for node in draft.nodes)
+                    if below >= 2.4 and (
+                        architecture or beside < 13 and diagram_text_size(draft, 11.85 * sx, below * sy, compact.size) > beside
+                    ):
                         width, used, text_h = 11.85, full, full
                         wide_y = text_top + 0.05 + full + 0.25
                 if shares and used + 0.25 + formula_h <= text_h:

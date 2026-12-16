@@ -54,7 +54,7 @@ export function imageElement(asset: Asset, deck: Deck): SlideElement {
   const element = newElement("image", deck);
   const width = deck.width * 0.44;
   const height = asset.height && asset.width ? Math.min(deck.height * 0.60, width * asset.height / asset.width) : deck.height * 0.42;
-  return { ...element, type: "image", asset_id: asset.id, alt: asset.name, fit: "contain", width, height };
+  return { ...element, type: "image", asset_id: asset.id, alt: asset.name.slice(0, 250), fit: "contain", width, height };
 }
 
 export function newSlide(deck: Deck, title = "Untitled slide"): Slide {

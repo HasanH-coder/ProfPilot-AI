@@ -53,7 +53,6 @@ async def test_only_allowed_evidence_can_be_selected():
     await select_evidence(None, None, request, context, {}, choose)
     assert [row["location"] for row in context.excerpts] == ["Page 4", "Page 2"]
     assert "power" in context.warnings[-1]
-    await select_evidence(None, None, request.model_copy(update={"engine": "gamma"}), context, {}, None)
 
 
 @pytest.mark.anyio

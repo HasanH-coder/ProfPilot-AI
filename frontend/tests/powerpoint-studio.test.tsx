@@ -40,18 +40,76 @@ function mockApi(deck: Deck, extra?: (path: string, options: Parameters<typeof a
   return () => stored;
 }
 
-test("dashboard exposes creation modes and filters the professor's presentations", async () => {
+test("dashboard offers full PowerPoint generation and filters the professor's presentations", async () => {
   mockApi(fixture());
   const component = await render(<PowerPointDashboard />);
-  await expect.element(component.getByRole("button", { name: "Generate a lecture" })).toBeVisible();
+  await expect.element(component.getByRole("button", { name: "Generate a PowerPoint" })).toBeVisible();
+  await expect.element(component.getByRole("button", { name: "Blank presentation" })).not.toBeInTheDocument();
+  await expect.element(component.getByRole("button", { name: "Build slide by slide" })).not.toBeInTheDocument();
   await expect.element(component.getByRole("link", { name: "Open OS lecture" })).toBeVisible();
   const search = component.getByRole("textbox", { name: "Search presentations" });
   await search.fill("no matching title");
   await expect.element(component.getByText("No matching presentations")).toBeVisible();
   await search.fill("operating");
   await expect.element(component.getByRole("link", { name: "Open OS lecture" })).toBeVisible();
-  await component.getByRole("button", { name: "Build slide by slide" }).click();
-  await expect.element(page.getByRole("dialog", { name: "Build slide by slide" })).toBeVisible();
+  await component.getByRole("button", { name: "Generate a PowerPoint" }).click();
+  await expect.element(page.getByRole("dialog", { name: "Generate a PowerPoint" })).toBeVisible();
+});
+
+test("an empty PowerPoint library offers the same generation action", async () => {
+  mockApi(fixture(), (path) => path === route ? [] : undefined);
+  const component = await render(<PowerPointDashboard />);
+  await expect.element(component.getByText("No saved presentations")).toBeVisible();
+  await expect.element(component.getByRole("button", { name: "Generate a PowerPoint" })).toBeVisible();
+  await expect.element(component.getByRole("button", { name: "New presentation" })).not.toBeInTheDocument();
+});
+
+test("the form improves each prompt independently and submits automatic visuals with the academic theme", async () => {
+  const deck = fixture();
+  const jobs = vi.fn();
+  const expansion = vi.fn();
+  const create = vi.fn();
+  mockApi(deck, (path, options) => {
+    if (path.endsWith("/options")) return { courses: [], max_slides: 100, image_generation: true };
+    if (path.endsWith("/instructions/expand")) {
+      expansion(options?.body);
+      return { instructions: "Improved: " + (options?.body as { brief: string }).brief };
+    }
+    if (path === route && options?.method === "POST") {
+      create(options.body);
+      return deck;
+    }
+    if (path === route + "/" + deck.id + "/jobs" && options?.method === "POST") {
+      jobs(options.body);
+      return { id: "native-job" };
+    }
+  });
+  const screen = await render(<PowerPointDashboard />);
+  await screen.getByRole("button", { name: "Generate a PowerPoint" }).click();
+  const dialog = page.getByRole("dialog", { name: "Generate a PowerPoint" });
+  await expect.element(dialog.getByRole("combobox", { name: "Slide template" })).not.toBeInTheDocument();
+  await expect.element(dialog.getByRole("combobox", { name: "Lecture visuals" })).not.toBeInTheDocument();
+  await dialog.getByRole("textbox", { name: "Presentation title" }).fill("Scaling and recovery");
+  for (const [field, label, brief] of [
+    ["instructions", "Additional instructions", "Explain autoscaling"],
+    ["notes", "Speaker notes", "Ask about load"],
+    ["style", "Presentation style instructions", "Big labels"],
+    ["image_instructions", "Image generation instructions", "Illustrate cloud servers"],
+  ]) {
+    const input = dialog.getByRole("textbox", { name: label });
+    await input.fill(brief);
+    await dialog.getByRole("button", { name: `Improve ${label.toLowerCase()} with AI` }).click();
+    await expect.element(input).toHaveValue(`Improved: ${brief}`);
+    expect(expansion.mock.lastCall?.[0]).toMatchObject({ field, brief, topic: "Scaling and recovery" });
+  }
+  await dialog.getByRole("textbox", { name: "Additional instructions" }).fill("Show one scale-out example using pages 5–8.");
+  await dialog.getByRole("button", { name: "Start generation" }).click();
+  await expect.poll(() => jobs.mock.lastCall?.[0]).toMatchObject({
+    instructions: "Show one scale-out example using pages 5–8.", notes: "Improved: Ask about load",
+    style: "Improved: Big labels", image_instructions: "Improved: Illustrate cloud servers", auto_visuals: true, quality_check: true,
+  });
+  expect(create.mock.lastCall?.[0]).toMatchObject({ template: "academic" });
+  expect(jobs.mock.lastCall?.[0]).not.toHaveProperty("engine");
 });
 
 test("direct editing, undo, redo and autosave produce the revision that exports", async () => {
@@ -168,6 +226,68 @@ test("uploads and inserts a private image with the exported asset ID", async () 
   await dialog.getByLabelText("Upload images").upload(new File(["fixture"], "queue.png", { type: "image/png" }));
   await dialog.getByRole("button", { name: "Insert selected images" }).click();
   await expect.poll(() => stored().slides[0].elements.at(-1)).toMatchObject({ type: "image", asset_id: asset.id });
+});
+
+test("quick edit streams with its attached image and applies only to the current slide with Undo", async () => {
+  const deck = fixture();
+  const slide = deck.slides[1];
+  const asset = { id: crypto.randomUUID(), name: "queue.png", kind: "image", width: 640, height: 480 };
+  const edit = { ...slide, title: "Latency", elements: [{ ...slide.elements[0], text: "Latency" }] };
+  const candidate = { ...deck, slides: [deck.slides[0], edit] };
+  const accept = vi.fn();
+  mockApi(deck, (path, options) => {
+    if (path.includes("/assets?kind=image&name") && options?.file) return asset;
+    if (path.endsWith("/quick-edit/accept")) {
+      accept();
+      return { accepted: true, deck: { ...candidate, revision: 1 } };
+    }
+  });
+  let emit!: (event: ProposalEvent) => void;
+  let finish!: () => void;
+  vi.mocked(apiStream).mockImplementation(async (_path, receive) => {
+    emit = receive as (event: ProposalEvent) => void;
+    await new Promise<void>((resolve) => { finish = resolve; });
+  });
+  const screen = await render(<PresentationStudio id={deck.id} />);
+  await screen.getByRole("button", { name: "Slide 2: Response time" }).click();
+  const instruction = "Rename the slide to Latency and put the image on the right.";
+  await screen.getByRole("textbox", { name: "Edit slide 2 with AI" }).fill(instruction);
+  await screen.getByLabelText("Upload an image for this slide").upload(new File(["fixture"], asset.name, { type: "image/png" }));
+  await screen.getByRole("button", { name: "Apply to slide" }).click();
+  await expect.poll(() => vi.mocked(apiStream).mock.lastCall?.[2]?.body).toMatchObject({
+    revision: 0, scope: "slide", slide_ids: [slide.id], quick_edit: true, prompt: instruction,
+    asset_ids: [asset.id], insert_image_id: asset.id, allow_images: false,
+  });
+  const preview = screen.getByLabelText("Live slide preview");
+  emit({ event: "preview", slide: edit, slide_number: 2, image_id: null });
+  await expect.element(preview.getByText("Latency", { exact: true })).toBeVisible();
+  expect(accept).not.toHaveBeenCalled();
+  emit({ event: "done", id: "quick-edit", summary: "Updated slide", warnings: [], candidate,
+    operations: [{ op: "update_element", slide_id: slide.id }] });
+  finish();
+
+  await expect.element(screen.getByText("Changes applied to this slide.")).toBeVisible();
+  expect(accept).toHaveBeenCalledTimes(1);
+  await expect.element(screen.getByRole("button", { name: "Slide 2: Latency" })).toHaveAttribute("aria-current", "true");
+  await screen.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.element(screen.getByLabelText("Slide 2 canvas").getByText("Response time")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Slide 1: CPU Scheduling" })).toBeVisible();
+});
+
+test("quick edit inserts an image on the active slide without calling the model", async () => {
+  const deck = fixture();
+  const asset = { id: crypto.randomUUID(), name: "queue.png", kind: "image", width: 640, height: 480 };
+  const stored = mockApi(deck, (path, options) => {
+    if (path.includes("/assets?kind=image&name") && options?.file) return asset;
+  });
+  const screen = await render(<PresentationStudio id={deck.id} />);
+  await screen.getByRole("button", { name: "Slide 2: Response time" }).click();
+  await screen.getByLabelText("Upload an image for this slide").upload(new File(["fixture"], asset.name, { type: "image/png" }));
+  await expect.element(screen.getByText(asset.name)).toBeVisible();
+  await screen.getByRole("button", { name: "Insert image", exact: true }).click();
+  await expect.poll(() => stored().slides[1].elements.at(-1)).toMatchObject({ type: "image", asset_id: asset.id });
+  expect(stored().slides[0]).toEqual(deck.slides[0]);
+  expect(apiStream).not.toHaveBeenCalled();
 });
 
 test("shows streamed text and partial images on the slide before a proposal can be applied", async () => {
@@ -290,7 +410,7 @@ test("the saved-deck illustration dialog previews the image count before startin
 test("a count typed in the topic fills the slide count until the professor overrides it", async () => {
   mockApi(fixture());
   const component = await render(<PowerPointDashboard />);
-  await component.getByRole("button", { name: "Generate a lecture" }).click();
+  await component.getByRole("button", { name: "Generate a PowerPoint" }).click();
   const count = page.getByRole("spinbutton", { name: /Slide count/ });
   const duration = page.getByRole("spinbutton", { name: /Lecture duration/ });
   await expect.element(count).toHaveValue(12);

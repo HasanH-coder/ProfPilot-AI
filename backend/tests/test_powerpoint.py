@@ -14,7 +14,8 @@ from pptx import Presentation
 
 from app.core.config import settings
 from app.core.errors import AIServiceError, AITimeoutError
-from app.powerpoint.ai import EditAnswer, TargetChange, ask
+from app.powerpoint.ai import EditAnswer, GeometryPatch, LectureVisualPlan, TargetChange, ask
+from app.powerpoint.illustrated import polish_slide
 from app.powerpoint.layouts import Batch, Outline, OutlineItem, layout_slide
 from app.powerpoint.online import allowed_media
 from app.powerpoint.render import render_powerpoint
@@ -41,6 +42,27 @@ def png():
     buffer = io.BytesIO()
     Image.new("RGB", (80, 60), "#830029").save(buffer, "PNG")
     return buffer.getvalue()
+
+
+def test_expand_instructions_is_authenticated_and_keeps_the_brief(api, ai):
+    from app.powerpoint.ai import ExpandedInstructions
+
+    path = BASE + "/instructions/expand"
+    brief = {"brief": "شرح autoscaling لطلاب الجامعة. Pages 5–8 only.", "topic": "Autoscaling", "slide_count": 6}
+    assert api.post(path, json=brief).status_code == 401
+
+    def expand(call):
+        sent = json.loads(call["input"])
+        assert sent["brief"] == brief["brief"]
+        assert sent["slide_count"] == 6
+        return ExpandedInstructions(instructions="Teach autoscaling using pages 5–8. Walk through a scale-out example.")
+
+    ai.on("ppt_expand_instructions", expand)
+    response = api.post(path, json=brief, headers=auth())
+    assert response.status_code == 200, response.text
+    assert response.json()["instructions"].startswith("Teach autoscaling")
+    assert api.get(DECKS, headers=auth()).json() == []
+    assert api.post(path, json={"brief": "  "}, headers=auth()).status_code == 422
 
 
 def wait_job(api, job_id, expected=("complete", "failed", "cancelled", "awaiting_outline")):
@@ -323,6 +345,68 @@ def test_slide_generation_targeted_edit_accept_reject_and_conflict(api, ai):
     assert edited["revision"] == 3
 
 
+def test_quick_edit_keeps_other_slides_and_applies_the_exact_attached_image(api, ai):
+    deck = new_deck(api)
+    path = f"{DECKS}/{deck['id']}"
+    second = layout_slide(DeckSpec.model_validate(deck), draft("Worked example")).model_dump(mode="json")
+    deck = api.put(path, json={**deck, "slides": [*deck["slides"], second]}, headers=auth()).json()
+    first, second = deck["slides"]
+    asset_id = upload(api, png()).json()["id"]
+    edit = TargetChange(
+        slide_id=second["id"],
+        element_id=second["elements"][0]["id"],
+        text="Queue example",
+        color=None,
+        size=None,
+        notes=None,
+        draft=None,
+    )
+    insert = TargetChange(
+        slide_id=second["id"],
+        element_id=None,
+        action="append_objects",
+        text=None,
+        notes=None,
+        color=None,
+        size=None,
+        draft=None,
+        image_asset=asset_id,
+        geometry=GeometryPatch(x=8, y=2, width=4, height=3, rotation=None),
+    )
+    request = {
+        "scope": "slide",
+        "quick_edit": True,
+        "slide_ids": [second["id"]],
+        "asset_ids": [asset_id],
+        "insert_image_id": asset_id,
+        "prompt": "Shorten the title and put the attached image on the right.",
+    }
+
+    ai.on("ppt_editing", lambda _: EditAnswer(summary="Omitted the image", changes=[edit]))
+    missing = proposal(api, deck, **request)
+    assert missing.status_code == 502, missing.text
+    assert "did not place the attached image" in missing.text
+
+    delete = insert.model_copy(update={"action": "delete", "image_asset": None})
+    ai.on("ppt_editing", lambda _: EditAnswer(summary="Removed the slide", changes=[delete]))
+    removed = proposal(api, deck, **request)
+    assert removed.status_code == 502, removed.text
+    assert "only change the content of the current slide" in removed.text
+    assert len(api.get(path, headers=auth()).json()["slides"]) == 2
+
+    ai.on("ppt_editing", lambda _: EditAnswer(summary="Updated title and image", changes=[edit, insert]))
+    offered = proposal(api, deck, **request)
+    assert offered.status_code == 201, offered.text
+    applied = api.post(f"{BASE}/proposals/{offered.json()['id']}/accept", headers=auth())
+    assert applied.status_code == 200, applied.text
+    untouched, edited = applied.json()["deck"]["slides"]
+    assert untouched == first
+    assert edited["id"] == second["id"]
+    assert edited["title"] == "Queue example"
+    placed = edited["elements"][-1]
+    assert (placed["type"], placed["asset_id"], placed["x"], placed["y"]) == ("image", asset_id, 8, 2)
+
+
 def test_generation_rejects_bad_response_and_missing_key(api, ai, monkeypatch):
     monkeypatch.setattr(settings, "openai_api_key", None)
     monkeypatch.setattr(ai, "_client", None, raising=False)
@@ -581,6 +665,148 @@ def test_streamed_slide_preview_contains_incomplete_then_complete_text_and_image
     assert api.get(path, headers=auth()).json() == deck
 
 
+@pytest.mark.parametrize("slide_title", ["Scheduling overview", ""])
+def test_quick_edit_generates_image_without_a_title_in_the_draft(api, ai, monkeypatch, slide_title):
+    deck = new_deck(api)
+    path = f"{DECKS}/{deck['id']}"
+    deck["slides"][0]["title"] = slide_title
+    saved = api.put(path, json=deck, headers=auth()).json()
+    slide = saved["slides"][0]
+    output = draft("", image_prompt="Two computers beside a data center").model_dump(exclude={"title"})
+    change = TargetChange.model_validate(
+        {
+            "slide_id": slide["id"],
+            "element_id": None,
+            "action": "append_objects",
+            "draft": output,
+            "text": None,
+            "notes": None,
+            "color": None,
+            "size": None,
+        }
+    )
+    ai.on("ppt_editing", lambda _: EditAnswer(summary="Added a new illustration", changes=[change]))
+
+    async def image(**_):
+        return png(), {}
+
+    monkeypatch.setattr(ai, "presentation_image", image, raising=False)
+    offered = api.post(
+        path + "/proposals",
+        headers={**auth(), "Accept": "application/x-ndjson"},
+        json={
+            "revision": saved["revision"],
+            "scope": "slide",
+            "quick_edit": True,
+            "slide_ids": [slide["id"]],
+            "allow_images": True,
+            "prompt": "Generate an illustration for this slide.",
+        },
+    )
+    assert offered.status_code == 201, offered.text
+    events = [json.loads(line) for line in offered.text.splitlines()]
+    assert events[-1]["event"] == "done", events
+    image_preview = next(event for event in events if event["event"] == "preview" and event["image_id"])
+    assert image_preview["slide"]["title"] == slide_title
+    applied = api.post(f"{BASE}/proposals/{events[-1]['id']}/accept", headers=auth())
+    assert applied.status_code == 200, applied.text
+    edited = applied.json()["deck"]["slides"][0]
+    assert edited["title"] == slide_title
+    assert edited["elements"][:-1] == slide["elements"]
+    assert edited["elements"][-1]["type"] == "image"
+
+    untitled = change.model_copy(update={"slide_id": "", "action": "patch"})
+    ai.on("ppt_slide_generation", lambda _: EditAnswer(summary="New draft", changes=[untitled]))
+    fresh = proposal(api, applied.json()["deck"], scope="new", allow_images=True)
+    assert fresh.status_code == 502
+    assert "Slide 1 must have a title" in fresh.text
+
+
+@pytest.mark.parametrize("as_image", [False, True])
+def test_quick_visual_replacement_preserves_the_slide_design(api, ai, monkeypatch, as_image):
+    deck = DeckSpec.model_validate(new_deck(api))
+    path = f"{DECKS}/{deck.id}"
+    original = layout_slide(
+        deck,
+        draft(
+            "Shared capacity — Where and how it happens",
+            points=["Both requests use the same host."],
+            notes="Explain shared capacity.",
+            nodes=[{"id": "host", "label": "Shared host", "column": 0, "row": 0}],
+        ),
+    )
+    deck.slides.append(polish_slide(deck, original, diagram=True))
+    saved = api.put(path, json=deck.model_dump(mode="json"), headers=auth()).json()
+    untouched, slide = saved["slides"]
+    visual_index = next(index for index, obj in enumerate(slide["elements"]) if obj["type"] == "diagram")
+    visual = slide["elements"][visual_index]
+
+    overwrite = TargetChange(
+        slide_id=slide["id"],
+        element_id=None,
+        draft=draft("", points=["Replace the slide."]),
+        text=None,
+        notes=None,
+        color=None,
+        size=None,
+    )
+    change = overwrite.model_copy(
+        update={
+            "element_id": visual["id"],
+            "draft": draft("", nodes=[{"id": "server", "label": "Physical server", "column": 0, "row": 0}]),
+        }
+    )
+    if as_image:
+        change = change.model_copy(update={"draft": None, "image_prompt": "A physical server and two laptop icons."})
+    ai.on(
+        "ppt_editing",
+        lambda _: [
+            EditAnswer(summary="Rebuilt the slide", changes=[overwrite]),
+            EditAnswer(summary="Replaced the visual", changes=[change]),
+        ],
+    )
+
+    async def image(on_preview, **_):
+        await on_preview("data:image/png;base64,ZmFrZQ==")
+        return png(), {}
+
+    monkeypatch.setattr(ai, "presentation_image", image, raising=False)
+    response = api.post(
+        path + "/proposals",
+        headers={**auth(), "Accept": "application/x-ndjson"},
+        json={
+            "revision": saved["revision"],
+            "scope": "slide",
+            "quick_edit": True,
+            "slide_ids": [slide["id"]],
+            "allow_images": as_image,
+            "prompt": "Replace the diagram while keeping the slide design.",
+        },
+    )
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[-1]["event"] == "done", events
+    assert any(ai.calls_for("ppt_editing")[0]["problems"][0])
+    assert all(event["slide"]["background"] == slide["background"] for event in events if event["event"] == "preview")
+    if as_image:
+        assert any(event["event"] == "image" for event in events)
+    result = api.post(f"{BASE}/proposals/{events[-1]['id']}/accept", headers=auth())
+    assert result.status_code == 200, result.text
+    updated = result.json()["deck"]
+    assert updated["theme"] == saved["theme"]
+    assert updated["slides"][0] == untouched
+    edited = updated["slides"][1]
+    replacement = edited["elements"][visual_index]
+    assert all(replacement[key] == visual[key] for key in ("id", "x", "y", "width", "height", "rotation"))
+    assert replacement["type"] == ("image" if as_image else "diagram")
+    if not as_image:
+        assert replacement["style"] == visual["style"]
+        assert replacement["nodes"][0]["label"] == "Physical server"
+    assert edited == {
+        **slide,
+        "elements": [*slide["elements"][:visual_index], replacement, *slide["elements"][visual_index + 1 :]],
+    }
+
+
 def test_stream_error_leaves_saved_slide_unchanged(api, ai):
     ai.on("ppt_editing", lambda _: AIServiceError("The text provider is unavailable."))
     deck = new_deck(api)
@@ -706,7 +932,8 @@ def test_illustrate_saved_pairs_generates_high_quality_images_and_keeps_editable
         assert b"Affected: Network boundary" in flow
 
 
-def test_generate_paired_lecture_illustrates_only_definition_slides(api, ai, monkeypatch):
+@pytest.mark.parametrize("automatic", [False, True])
+def test_generate_paired_lecture_illustrates_only_definition_slides(api, ai, monkeypatch, automatic):
     path = f"{DECKS}/{new_deck(api, mode='generate')['id']}"
     topics = ["Scheduling", "Fairness"]
     titles = [
@@ -730,7 +957,9 @@ def test_generate_paired_lecture_illustrates_only_definition_slides(api, ai, mon
         graph = [{"id": "queue", "label": "Ready queue", "column": 0, "row": 0}]
         return Batch(
             slides=[
-                draft(item["title"], points=["Explain the concept."], nodes=graph if item["title"].endswith("happens") else [])
+                draft(item["title"], layout="title", points=["Explain the concept."], nodes=graph, focus="Queue wait")
+                if item["title"].endswith("happens")
+                else draft(item["title"], points=["Explain the concept."])
                 for item in batch
             ]
         )
@@ -748,14 +977,87 @@ def test_generate_paired_lecture_illustrates_only_definition_slides(api, ai, mon
     monkeypatch.setattr(ai, "presentation_image", generate, raising=False)
     request = {"topic": "Scheduling", "slide_count": 3, "paired_visuals": True, "quality_check": False}
     assert api.post(path + "/jobs", json=request, headers=auth()).status_code == 422
-    response = api.post(path + "/jobs", json={**request, "slide_count": 4}, headers=auth())
+    valid_request = {**request, "slide_count": 4}
+    if automatic:
+        valid_request = {
+            "topic": "Scheduling",
+            "slide_count": 4,
+            "instructions": "Use an illustrated explanation slide and an editable diagram slide for each topic.",
+            "auto_visuals": True,
+            "review_outline": True,
+            "quality_check": False,
+        }
+        ai.on("ppt_plan_visuals", lambda _: LectureVisualPlan(mode="paired", image_direction="Use blue equipment."))
+    response = api.post(path + "/jobs", json=valid_request, headers=auth())
     assert response.status_code == 202, response.text
-    job = wait_job(api, response.json()["id"])
+    job_id = response.json()["id"]
+    if automatic:
+        paused = wait_job(api, job_id)
+        assert paused["status"] == "awaiting_outline", paused
+        assert api.post(f"{BASE}/jobs/{job_id}/continue", json=paused["outline"], headers=auth()).status_code == 200
+    job = wait_job(api, job_id)
     assert job["status"] == "complete", job
     assert any("Slide 3 illustration: Temporary image error" in warning for warning in job["warnings"])
     slides = api.get(path, headers=auth()).json()["slides"]
     assert [slide["title"] for slide in slides] == titles
     assert [any(obj["type"] == "image" for obj in slide["elements"]) for slide in slides] == [True, False, False, False]
     assert [any(obj["type"] == "diagram" for obj in slide["elements"]) for slide in slides] == [False, True, False, True]
+    assert any("Queue wait" in obj.get("text", "") for obj in slides[1]["elements"])
     assert len(requests) == 2
+    if automatic:
+        assert len(ai.calls_for("ppt_plan_visuals")) == 1
+        assert all("Use blue equipment." in request["prompt"] for request in requests)
     assert api.get(path + "/illustration-plan", headers=auth()).json() == {"revision": 1, "pairs": 2, "images": 1}
+
+
+def test_resume_failed_illustration_reuses_drafted_slides_and_preserves_unmatched_pairs(api, db_a, ai, monkeypatch):
+    deck = DeckSpec.model_validate(new_deck(api, mode="generate"))
+    drafts = [
+        draft("Scheduling — Definition and example", points=["An operating system schedules ready tasks."]),
+        draft(
+            "Scheduling — Where and how it happens",
+            points=["The scheduler chooses a ready task."],
+            focus="Ready queue",
+            nodes=[{"id": "queue", "label": "Queue", "column": 0, "row": 0}],
+        ),
+        draft("Fairness — Definition and example", points=["Jobs share CPU time."]),
+        draft("Fairness — Where and how it happens", points=["Compare wait times."]),
+    ]
+    slides = [layout_slide(deck, item, cards=False).model_dump(mode="json") for item in drafts]
+    outline = Outline(
+        objectives=["Understand scheduling"],
+        items=[OutlineItem(title=item.title, objective="Explain the scheduling concept", layout="content") for item in drafts],
+    )
+    row = asyncio.run(
+        db_a.insert(
+            "presentation_jobs",
+            {
+                "presentation_id": str(deck.id),
+                "base_revision": deck.revision,
+                "status": "failed",
+                "progress": 56,
+                "request": {"topic": "Scheduling", "slide_count": 4, "paired_visuals": True, "quality_check": False},
+                "checkpoint": {
+                    "outline": outline.model_dump(mode="json"),
+                    "outline_approved": True,
+                    "written": 4,
+                    "slides": slides,
+                },
+            },
+        )
+    )[0]
+
+    async def generate(**_):
+        return png(), {}
+
+    monkeypatch.setattr(ai, "presentation_image", generate, raising=False)
+    resumed = api.post(f"{BASE}/jobs/{row['id']}/continue", headers=auth())
+    assert resumed.status_code == 200, resumed.text
+    job = wait_job(api, row["id"])
+    assert job["status"] == "complete", job
+    assert any("Slides 3–4: kept the draft layout" in warning for warning in job["warnings"])
+    saved = api.get(f"{DECKS}/{deck.id}", headers=auth()).json()["slides"]
+    assert saved[2:] == slides[2:]
+    assert any(obj["type"] == "image" for obj in saved[0]["elements"])
+    assert any("Ready queue" in obj.get("text", "") for obj in saved[1]["elements"])
+    assert not ai.calls_for("ppt_full_generation")

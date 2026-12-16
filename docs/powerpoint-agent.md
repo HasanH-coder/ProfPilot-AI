@@ -1,6 +1,8 @@
 # ProfPilot PowerPoint Agent
 
-Open **PowerPoint Generator** in the authenticated workspace sidebar. Use **Generate a lecture** for a complete deck, **Blank presentation** for manual editing or **Build slide by slide** for guided creation. Import an existing `.pptx` to reconstruct supported objects or analyze its styling in **Presentation settings**. For a full lecture, select reusable course documents or upload source files, choose a slide count and optionally review the outline. A generated deck can be downloaded as soon as the job reaches **Ready to export**.
+Open **PowerPoint Generator** in the authenticated workspace sidebar and choose **Generate a PowerPoint**. Select course sources, attach lecture files, set the student level and slide count, and optionally review the outline. **Improve with AI** rewrites the text in the adjacent field for additional instructions, speaker notes, presentation style, or image directions. The rewrite stays editable before generation.
+
+ProfPilot starts with the AUB Academic theme and uses OpenAI to write the lecture. The agent chooses visuals based on the lecture instructions and optional image directions. Ask for an illustrated explanation followed by an editable diagram per topic to generate pairs, with an even slide count of up to 32. Editable architecture diagrams use labeled flows and recognizable components, and the agent can reuse figures from lecture PDFs. The deck is ready to download when the job reaches **Ready to export**.
 
 The studio shows the slide navigator, a live canvas, speaker notes, and Format and AI Assistant panels. Double-click a text box to edit it. Drag an object to move it, use its corner handle to resize it, or use the Format panel for exact coordinates. Shift-select objects to move, align, or distribute them. Drag a slide thumbnail or use the move buttons to reorder slides. The arrow keys nudge a focused object. For a single-slide request, text appears on the canvas as the model sends it. When image generation is enabled for that request, an image placeholder shows progress and displays any partial images the provider returns. **Stop generation** clears the live draft. **Apply** saves the completed proposal.
 
@@ -26,7 +28,7 @@ Use a persistent FastAPI process for lecture jobs. The API starts work asynchron
 
 | Variable | Default or behavior |
 | --- | --- |
-| `PPT_TEXT_MODEL` | Inherits the existing reasoning model |
+| `PPT_TEXT_MODEL` | `gpt-6.1-sol` |
 | `PPT_VISION_MODEL` | Empty by default, which uses the reasoning model for the visual review |
 | `PPT_IMAGE_MODEL` | `gpt-image-2.6-sunburst` |
 | `PPT_ENABLE_IMAGE_GENERATION` | `true`, with explicit permission in each generation request |

@@ -15,8 +15,8 @@ export function streamProposal(id: string, body: unknown, signal: AbortSignal, o
   return apiStream(pptPath + deckPath(id) + "/proposals", onEvent, { method: "POST", freshSession: true, body, signal });
 }
 
-export function upload(file: File, kind: Asset["kind"]) {
-  return ppt<Asset>(`/assets?kind=${kind}&name=${encodeURIComponent(file.name)}`, { method: "POST", file });
+export function upload(file: File, kind: Asset["kind"], signal?: AbortSignal) {
+  return ppt<Asset>(`/assets?kind=${kind}&name=${encodeURIComponent(file.name)}`, { method: "POST", file, signal });
 }
 
 export function assetBlob(id: string, signal?: AbortSignal) {

@@ -23,6 +23,7 @@ import { SlideCanvas, useSlideImages } from "./canvas";
 import { Inspector } from "./inspector";
 import { activeJob, GenerationStatus } from "./job";
 import { SlideNavigator } from "./navigator";
+import { QuickSlideEdit } from "./quick-edit";
 import { Busy, Field, optionsDefaults, Problem } from "./shared";
 import { EditorToolbar } from "./toolbar";
 import "katex/dist/katex.min.css";
@@ -75,6 +76,7 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
   const [focus, setFocus] = useState(false);
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [generationActive, setGenerationActive] = useState(false);
+  const [quickEditing, setQuickEditing] = useState(false);
   const [live, setLive] = useState<LiveSlide | null>(null);
   const [assetMode, setAssetMode] = useState<"insert" | "replace" | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
@@ -97,7 +99,7 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
   const shown = proposal ? previewTarget : live?.slide ?? current;
   const imageUrls = useSlideImages(shown, live?.image_id);
   const images = live?.image_id && live.imageUrl ? { ...imageUrls, [live.image_id]: live.imageUrl } : imageUrls;
-  const readOnly = Boolean(activeJob(job) || proposal || busy || generationActive);
+  const readOnly = Boolean(activeJob(job) || proposal || busy || generationActive || quickEditing);
   const path = deckPath(deck.id);
 
   function selectSlide(id: string) { setActiveId(id); setSelected([]); }
@@ -135,8 +137,9 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
   function changeText(id: string, text: string) {
     if (readOnly) return;
     alterSlide((slide) => {
-      const first = slide.elements[0];
-      const title = first?.id === id && first.type === "text" && first.text === slide.title ? text.slice(0, 250) : slide.title;
+      const edited = slide.elements.find((obj) => obj.id === id);
+      const editsTitle = edited && !edited.locked && (edited.type === "text" || edited.type === "shape") && edited.text === slide.title;
+      const title = editsTitle ? text.slice(0, 250) : slide.title;
       return { ...updateObjects(slide, [id], (obj) => {
         if (obj.locked) return obj;
         if (obj.type === "equation") return { ...obj, latex: text.trim() || obj.latex };
@@ -338,11 +341,22 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
         zoom={zoom} onZoom={setZoom} />
       <div className="ppt-studio-grid">
         <SlideNavigator deck={deck} current={current?.id ?? ""} marked={markedSlides}
-          onSelect={selectSlide} onMark={(id) => setMarked((values) => values.includes(id) ? values.filter((value) => value !== id) : [...values, id])}
+          onSelect={(id) => { if (!quickEditing) selectSlide(id); }}
+          onMark={(id) => setMarked((values) => values.includes(id) ? values.filter((value) => value !== id) : [...values, id])}
           onAdd={addSlide} onDuplicate={duplicateSlide} onDelete={deleteSlide} onMove={reorder} readOnly={readOnly} limit={options.max_slides} />
         <div className="ppt-document-pane">
-          <div className="ppt-stage-scroll" aria-label={generationActive ? "Live slide preview" : undefined}>
+          {current && <QuickSlideEdit key={current.id} slideId={current.id} slideNumber={index + 1}
+            disabled={readOnly || status === "conflict"} allowImages={options.image_generation} onSave={editor.saveAll}
+            onWorking={setQuickEditing} onLive={setLive} onApplied={(next) => {
+              editor.useServer(next, true);
+              setSelected([]);
+            }} onInsert={(asset) => {
+              if (current.elements.length >= 80) throw new Error("This slide has reached its object limit.");
+              insertImages([asset], false, current.id);
+            }} />}
+          <div className="ppt-stage-scroll" aria-label={generationActive || quickEditing ? "Live slide preview" : undefined}>
             {generationActive && <Badge className="ppt-preview-badge">Generating slide</Badge>}
+            {quickEditing && <Badge className="ppt-preview-badge">Updating slide</Badge>}
             {proposal && <Badge className="ppt-preview-badge">AI proposal preview</Badge>}
             {shown ? <SlideCanvas key={shown.id} deck={proposal?.candidate ?? deck} slide={shown} slideNumber={
               proposal ? proposal.candidate.slides.indexOf(shown) + 1 : live?.slide_number ?? index + 1
@@ -412,7 +426,7 @@ function Studio({ initial, initialJob, options, guided }: { initial: Deck; initi
               setProposal(next);
               const firstChange = next?.operations.find(({ slide_id }) => deck.slides.some((slide) => slide.id === slide_id));
               if (firstChange) selectSlide(firstChange.slide_id);
-            }} proposal={proposal} disabled={Boolean(activeJob(job) || busy || status === "conflict")}
+            }} proposal={proposal} disabled={Boolean(activeJob(job) || busy || quickEditing || status === "conflict")}
             onLive={setLive} onGenerating={setGenerationActive} /></div>
         </aside>
       </div>

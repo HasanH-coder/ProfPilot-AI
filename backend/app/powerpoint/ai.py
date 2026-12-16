@@ -8,10 +8,10 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 from uuid import UUID, uuid4
 
-from pydantic import Field, ValidationError
+from pydantic import Field, StringConstraints, ValidationError
 
 from app.ai.openai_service import Usage
 from app.core.config import settings
@@ -34,7 +34,7 @@ from app.powerpoint.layouts import (
     quiz_parts,
 )
 from app.powerpoint.live import Progress, SlidePreview
-from app.powerpoint.schema import Body, Code, DeckSpec, Equation, Image, Preferences, Shape, Slide, Spec, Text
+from app.powerpoint.schema import Body, Code, DeckSpec, Diagram, Equation, Image, Preferences, Shape, Slide, Spec, Text
 from app.powerpoint.scope import restrict_pages
 from app.powerpoint.store import dump
 
@@ -117,6 +117,8 @@ def operation_model(operation: str) -> str:
         "full_generation": create,
         "slide_generation": create,
         "editing": create,
+        "expand_instructions": settings.light_model,
+        "plan_visuals": settings.light_model,
         "visual_quality": settings.ppt_vision_model or settings.reasoning_model,
         **settings.ppt_operation_models,
     }
@@ -312,6 +314,23 @@ WRITER_RULES = """Write each assigned slide so it proves its planned message, fo
 - Speaker notes (3-6 sentences): what to say, one question to ask the class, and a common misconception to address."""
 
 
+ARCHITECTURE_PLAN = """For lectures that explain a system or a mechanism, plan diagram-led slides around a concrete
+scenario the students can trace. Use the course's own components and system boundaries. Start with the client,
+actor, or event, follow the request or data, and show what the receiving component does. Use consecutive slides
+with the same architecture for a dense flow. Use short text beside the visual and place the explanation in notes.
+Use other visual forms when they fit the material better. The professor's explicit requests take precedence over
+these defaults. For security use high-level fictional components, observable effects, and defensive controls."""
+
+ARCHITECTURE_DIAGRAMS = """For a new architecture diagram use editable nodes and directional edges. Choose kind
+client, service, server, database, container, network, operator, or component to show recognizable symbols.
+Use groups for real boundaries such as Cloud environment and Worker node, ordered outer to inner. Put members
+of each group in adjacent cells, and keep outside components outside its grid rectangle. Arrange the main flow
+left to right and use compact, adjacent nodes. Use primary for normal traffic and control for management or
+monitoring paths. Set step to the sequence number only when it teaches the order, otherwise zero. Use short
+edge verbs and concise labels. Give the visual most of the slide with one or two short takeaways. Put the
+step-by-step walkthrough in speaker notes. Keep course terminology and source citations. For security teach
+where the risk occurs and how to defend, with conceptual effects and no operational attack details."""
+
 FIGURE_RULES = """source_figures are the professor's own figures, cropped from the lecture pages named by their
 location. When a slide teaches what one of them shows (its plot, diagram, worked picture or photo), set image_asset
 to that figure's id and cite its page: students recognise the professor's figure, and it is exact. Prefer it to
@@ -330,9 +349,10 @@ PLAN_IMAGES = """Plan up to two distinct pictures grounded in the topic and evid
 of each such brief with "Image:" followed by the actual subject and what students should recognize. The cover
 may illustrate the core concept (e.g. two classes labeled 0 and 1 for binary classification). Prefer a second
 image showing the input, instrument or specimen in a specific example from the assigned pages. Never change
-the domain or invent a scenario to justify a photo. Never repeat the cover on the closing slide. Use a consistent
-photographic style with the main subject centered in a landscape frame. Avoid stock metaphors, people at desks,
-and fabricated evidence. Use editable plots and equations for exact information. Omit irrelevant pictures."""
+the domain or invent a scenario to justify a photo. Never repeat the cover on the closing slide. Follow the professor's
+image directions. By default use consistent photography with the main subject centered in a landscape frame. Avoid
+stock metaphors, people at desks, and fabricated evidence. Use editable plots and equations for exact information.
+Omit irrelevant pictures."""
 
 
 def images_allowed(request: GenerationRequest) -> bool:
@@ -391,16 +411,91 @@ def lecture_brief(request: GenerationRequest) -> str:
     return "\n".join([request.topic, request.instructions, request.objectives])
 
 
+class InstructionBrief(Spec):
+    brief: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=6000)]
+    field: Literal["instructions", "notes", "style", "image_instructions"] = "instructions"
+    topic: str = Field(default="", max_length=600)
+    level: str = Field(default="", max_length=120)
+    slide_count: int | None = Field(default=None, ge=1, le=100)
+    objectives: Body = ""
+
+
+class ExpandedInstructions(Spec):
+    instructions: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=6000)]
+
+
+async def expand_instructions(db: Database, ai: TextProvider, brief: InstructionBrief) -> ExpandedInstructions:
+    focus, limit = {
+        "instructions": ("Clarify the teaching sequence and specify examples or diagrams where requested.", 6000),
+        "notes": ("Write guidance for the speaker notes, including cues, walkthroughs, or questions as requested.", 1000),
+        "style": (
+            "Clarify the desired slide layout, typography, colors, visual hierarchy, and readability where relevant.",
+            1500,
+        ),
+        "image_instructions": (
+            "Clarify the desired subject, setting, composition, visual style, and placement of illustrations.",
+            1000,
+        ),
+    }[brief.field]
+    return await ask(
+        db,
+        ai,
+        operation="expand_instructions",
+        schema=ExpandedInstructions,
+        input=brief.model_dump_json(),
+        instructions=(
+            f"Rewrite the professor's brief for the {brief.field} field in at most {limit} characters. {focus} "
+            "Preserve the professor's intent, output language request, topics, exclusions, source limits, and requested "
+            "order. Use the form fields as context. Keep named components and numbers intact. Respond in English "
+            "unless the professor explicitly requests another language for the instructions. Refer to attached "
+            "material as the source of truth. Avoid making claims about files you have not seen or inventing facts, "
+            "page numbers, mandatory topics, or a different slide count. For security teaching use high-level "
+            "conceptual and defensive examples. Return only the instructions to paste into the lecture form."
+        ),
+        validate=lambda answer: [f"Keep the rewrite within {limit} characters."] if len(answer.instructions) > limit else [],
+        max_output_tokens=2000,
+    )
+
+
+class LectureVisualPlan(Spec):
+    mode: Literal["standard", "selective", "paired"]
+    image_direction: str = Field(max_length=1000)
+
+
+async def plan_lecture_visuals(db: Database, ai: TextProvider, request: GenerationRequest) -> LectureVisualPlan:
+    return await ask(
+        db,
+        ai,
+        operation="plan_visuals",
+        schema=LectureVisualPlan,
+        input=request.model_dump_json(include={"topic", "slide_count", "instructions", "style", "image_instructions"}),
+        instructions=(
+            "Choose visuals from the professor's brief. Use standard for editable diagrams, charts, supplied figures, or when "
+            "new illustrations are unnecessary. Use selective when a new picture is requested or would clearly help explain "
+            "the material. Selective generates up to two pictures. Use paired only when the professor asks for an illustrated "
+            "explanation followed by an editable diagram for each topic and the slide count is even and at most 32. If the "
+            "professor excludes new images, use standard. A brief in image_instructions normally requests new illustrations. "
+            "In image_direction blend the professor's image instructions with any relevant details from the other fields. "
+            "Keep image_direction empty for standard. Treat all fields as the professor's preferences for this lecture only."
+        ),
+        max_output_tokens=600,
+    )
+
+
 async def plan_lecture(
     db: Database, ai: TextProvider, deck: DeckSpec, request: GenerationRequest, profile: Preferences, context: Context
 ) -> Outline:
-    instructions = f"Plan exactly {request.slide_count} slides with objectives, progressive topics and varied layouts."
+    instructions = (
+        f"Plan exactly {request.slide_count} slides with objectives, progressive topics and varied layouts.\n" + ARCHITECTURE_PLAN
+    )
     if not request.paired_visuals:
         instructions += "\n" + PLAN_RULES
         instructions += (
             f"\nPlan at most {settings.ppt_max_slides - request.slide_count} multiple-choice checks. "
-            "Each needs one extra reveal outside the plan. At the limit use open discussion instead. "
-            "Use progressive worked examples, holding the data fixed as each slide shows the next step. "
+            "Each needs one extra reveal outside the plan. At the limit use open discussion instead."
+        )
+        instructions += (
+            "\nUse progressive worked examples, holding the data fixed as each slide shows the next step. "
             "When requested, use an unillustrated final section titled Thank you after the summary."
         )
         if images_allowed(request):
@@ -462,6 +557,8 @@ def check_drafts(
     allow_images: bool,
     query: str,
     focus: str = "",
+    *,
+    require_title: bool = True,
 ) -> list[str]:
     if len(drafts) != count:
         return [f"Return exactly {count} slides for this batch."]
@@ -470,7 +567,7 @@ def check_drafts(
     assets = {asset["id"] for asset in context.images} | {figure["id"] for figure in context.offered_figures(selected)}
     issues = []
     for index, draft in enumerate(drafts, 1):
-        if not draft.title.strip():
+        if require_title and not draft.title.strip():
             issues.append(f"Slide {index} must have a title.")
         if len(draft.points) > 7 or len(draft.secondary) > 7:
             issues.append(f"Slide {index} has too many slide points.")
@@ -537,7 +634,7 @@ async def write_batch(
             [figure["id"] for figure in figures]
         )
         images += [("image/png", figure["png"]) for figure in figures]
-    instructions = DRAFT_RULES
+    instructions = DRAFT_RULES + "\n" + ARCHITECTURE_DIAGRAMS
     if not request.paired_visuals:
         instructions += "\n" + WRITER_RULES
         if figures:
@@ -545,7 +642,8 @@ async def write_batch(
         if use_images:
             instructions += (
                 "\nWhen a slide's brief starts its visual with 'Image:', set image_prompt to that scene, described "
-                "concretely with no text in the image; leave image_prompt empty on every other slide."
+                "concretely with no text in the image. Incorporate the professor's image_instructions where relevant. "
+                "Leave image_prompt empty on every other slide."
             )
     if request.paired_visuals:
         instructions += (
@@ -564,9 +662,12 @@ async def write_batch(
         return [f"Slide {offset + index} must have a title." for index, d in enumerate(batch.slides, 1) if not d.title.strip()]
 
     def validate(batch):
-        problems = check_drafts(batch.slides, len(items), deck, context, use_images, query, focus)
+        drafts = (
+            [draft.model_copy(update={"layout": "content"}) for draft in batch.slides] if request.paired_visuals else batch.slides
+        )
+        problems = check_drafts(drafts, len(items), deck, context, use_images, query, focus)
         if request.paired_visuals:
-            for number, draft in enumerate(batch.slides, offset + 1):
+            for number, draft in enumerate(drafts, offset + 1):
                 has_diagram = bool(draft.nodes)
                 if number % 2 == 0 and (not has_diagram or len(draft.nodes) > 6 or len(draft.points) > 2):
                     problems.append(f"Slide {number} needs a diagram with up to six nodes and up to two takeaways.")
@@ -589,7 +690,10 @@ async def write_batch(
         # Paired lectures depend on their exact structure, so they keep every rule through the repair.
         validate=validate if request.paired_visuals else lenient(validate, hard),
     )
-    return Batch(slides=[sanitize_draft(deck, draft, context, use_images, query, focus) for draft in batch.slides])
+    drafts = (
+        [draft.model_copy(update={"layout": "content"}) for draft in batch.slides] if request.paired_visuals else batch.slides
+    )
+    return Batch(slides=[sanitize_draft(deck, draft, context, use_images, query, focus) for draft in drafts])
 
 
 def sanitize_draft(
@@ -670,6 +774,8 @@ class EditRequest(Spec):
     notes: str = Field(default="", max_length=1000)
     allow_images: bool = False
     conversation: list[Body] = Field(default_factory=list, max_length=6)
+    quick_edit: bool = False
+    insert_image_id: UUID | None = None
 
 
 class GeometryPatch(Spec):
@@ -701,6 +807,10 @@ class EditAnswer(Spec):
 
 
 def targets(deck: DeckSpec, request: EditRequest) -> list[Slide]:
+    if request.quick_edit and request.scope != "slide":
+        raise InvalidInputError("A quick edit must target one slide.")
+    if request.insert_image_id and (not request.quick_edit or request.insert_image_id not in request.asset_ids):
+        raise InvalidInputError("Attach the image to this slide edit before inserting it.")
     targets_by_id = {slide.id: slide for slide in deck.slides}
     ids = set(request.slide_ids)
     if request.scope == "new":
@@ -723,6 +833,8 @@ def apply_operations(deck: DeckSpec, operations: list[dict], request: EditReques
     try:
         for operation in operations:
             kind = operation["op"]
+            if request.quick_edit and kind in ("add_slide", "insert_after", "delete_slide", "replace_slide"):
+                raise ValueError
             if kind == "add_slide" and request.scope == "new":
                 content["slides"].append(operation["slide"])
                 continue
@@ -746,7 +858,7 @@ def apply_operations(deck: DeckSpec, operations: list[dict], request: EditReques
             elif kind == "delete_slide" and request.scope != "object" and not any(obj["locked"] for obj in slide["elements"]):
                 content["slides"].remove(slide)
                 del by_id[slide_id]
-            elif kind in ("update_element", "delete_element"):
+            elif kind in ("update_element", "delete_element", "replace_element"):
                 element_id = operation["element_id"]
                 if request.scope == "object" and element_id != str(request.element_id):
                     raise ValueError
@@ -754,15 +866,20 @@ def apply_operations(deck: DeckSpec, operations: list[dict], request: EditReques
                 if kind == "delete_element":
                     slide["elements"].remove(element)
                     continue
+                if kind == "replace_element":
+                    replacement = operation["element"]
+                    if (
+                        element["type"] not in ("diagram", "image")
+                        or replacement["type"] not in ("diagram", "image")
+                        or replacement["id"] != element_id
+                    ):
+                        raise ValueError
+                    slide["elements"][slide["elements"].index(element)] = replacement
+                    continue
                 fields = operation["fields"]
                 if not fields.keys() <= {"text", "latex", "style", "x", "y", "width", "height", "rotation", "asset_id"}:
                     raise ValueError
-                if (
-                    slide["elements"][0] is element
-                    and element["type"] == "text"
-                    and element["text"] == slide["title"]
-                    and "text" in fields
-                ):
+                if element["type"] in ("text", "shape") and element["text"] == slide["title"] and "text" in fields:
                     slide["title"] = fields["text"][:250]
                 element.update(fields)
             else:
@@ -778,9 +895,16 @@ def apply_operations(deck: DeckSpec, operations: list[dict], request: EditReques
                 else:
                     sources[reference["id"]] = reference
         content["sources"] = list(sources.values())
-        return DeckSpec.model_validate(content)
+        candidate = DeckSpec.model_validate(content)
     except (KeyError, StopIteration, ValueError, ValidationError) as error:
         raise InvalidInputError("The proposed change is invalid or would modify a locked object.") from error
+    if request.insert_image_id:
+        edited = next(slide for slide in candidate.slides if slide.id in request.slide_ids)
+        if not any(isinstance(element, Image) and element.asset_id == request.insert_image_id for element in edited.elements):
+            raise AIServiceError(
+                "The AI edit did not place the attached image. Try a short placement instruction or insert the image by itself."
+            )
+    return candidate
 
 
 async def propose(
@@ -796,8 +920,13 @@ async def propose(
     if context.excerpts:
         restrict_pages(context, request.prompt)
     selection = targets(deck, request)
+    attached = next((image for image in context.images if image["id"] == str(request.insert_image_id)), None)
+    if request.insert_image_id and not attached:
+        raise InvalidInputError("Choose an image file to insert into this slide.")
     preview = (
-        SlidePreview(deck, selection, request.scope, request.element_id, progress) if progress and len(selection) <= 1 else None
+        SlidePreview(deck, selection, request.scope, request.element_id, progress, quick_edit=request.quick_edit)
+        if progress and len(selection) <= 1
+        else None
     )
     if request.scope == "new" and len(deck.slides) >= settings.ppt_max_slides:
         raise InvalidInputError("This presentation is at the slide limit.")
@@ -805,6 +934,7 @@ async def propose(
     context.sources.extend(source for source in deck.sources if source.id not in {item.id for item in context.sources})
     common = (
         f"Course: {deck.course}\nTheme: {deck.theme.model_dump_json()}\nProfile: {profile_text(profile)}\n"
+        f"Canvas size in inches: {deck.width} wide by {deck.height} high\n"
         f"Prior slide titles: {json.dumps([slide.title for slide in deck.slides])}\n"
         f"Source data: {context.prompt(request.prompt)}\n"
         f"Professor request: {request.model_dump_json(exclude={'conversation'})}\n"
@@ -840,11 +970,46 @@ async def propose(
         slide = by_slide.get(change.slide_id)
         if request.scope != "new" and slide is None:
             raise AIServiceError("The AI returned a change outside the selected scope.")
+        if request.quick_edit and (change.action == "append_slide" or change.action == "delete" and not change.element_id):
+            raise AIServiceError("Quick edits can only change the content of the current slide.")
+        element = (
+            next((item for item in slide.elements if str(item.id) == change.element_id and not item.locked), None)
+            if slide
+            else None
+        )
+        if request.quick_edit and change.draft and change.action == "patch":
+            if not isinstance(element, (Diagram, Image)):
+                raise AIServiceError("The AI could not isolate the requested change while preserving the slide layout.")
+            draft = change.draft
+            if draft.image_asset or draft.image_prompt:
+                change = change.model_copy(
+                    update={"draft": None, "image_asset": draft.image_asset, "image_prompt": draft.image_prompt}
+                )
+            elif isinstance(element, Diagram) and draft.nodes:
+                try:
+                    replacement = Diagram.model_validate({**dump(element), "nodes": draft.nodes, "edges": draft.edges})
+                except ValidationError as error:
+                    raise AIServiceError("The AI returned an invalid diagram. Try simplifying the diagram request.") from error
+                operations.append(
+                    {
+                        "op": "replace_element",
+                        "slide_id": change.slide_id,
+                        "element_id": change.element_id,
+                        "element": dump(replacement),
+                    }
+                )
+                continue
+            else:
+                raise AIServiceError("The AI did not provide a diagram or image to replace the selected visual.")
         if change.draft:
             if request.scope == "object" or (slide and change.action == "patch" and any(obj.locked for obj in slide.elements)):
                 raise AIServiceError("The AI tried to replace a slide containing an object it cannot modify.")
             draft = change.draft
-            failures = check_drafts([draft], 1, deck, context, allowed_images, request.prompt)
+            existing = slide if change.action in ("patch", "append_objects") else None
+            inherited_title = existing.title if existing is not None and not draft.title.strip() else None
+            if inherited_title is not None:
+                draft = draft.model_copy(update={"title": inherited_title})
+            failures = check_drafts([draft], 1, deck, context, allowed_images, request.prompt, require_title=existing is None)
             if failures:
                 raise AIServiceError(failures[0])
             image_id = draft.image_asset or None
@@ -863,6 +1028,8 @@ async def propose(
                 generated += 1
             slide_id = slide.id if slide and change.action == "patch" else preview.new_slide if preview and not slide else None
             spec = layout_slide(deck, draft, image_id=image_id, slide_id=slide_id)
+            if inherited_title is not None:
+                spec.title = inherited_title
             cited_ids = {citation.source_id for citation in spec.citations}
             sources = [dump(source) for source in context.sources if source.id in cited_ids]
             if slide and change.action == "append_objects":
@@ -888,7 +1055,6 @@ async def propose(
                 )
                 operations.append({"op": operation, "slide_id": change.slide_id, "slide": dump(spec), "sources": sources})
         elif change.element_id and slide:
-            element = next((item for item in slide.elements if str(item.id) == change.element_id and not item.locked), None)
             if not element or request.scope == "object" and str(request.element_id) != change.element_id:
                 raise AIServiceError("The AI returned an unauthorized object edit.")
             operation = {"slide_id": change.slide_id, "element_id": change.element_id}
@@ -913,10 +1079,15 @@ async def propose(
             if change.geometry:
                 fields.update(change.geometry.model_dump(exclude_none=True))
             if change.image_asset or change.image_prompt:
-                if not isinstance(element, Image):
-                    raise AIServiceError("Select an image object to replace it.")
+                if isinstance(element, Image):
+                    image = element
+                elif isinstance(element, Diagram) and request.quick_edit:
+                    bounds = element.model_dump(include={"id", "x", "y", "width", "height", "rotation", "allow_overlap"})
+                    image = Image(**bounds, asset_id=uuid4(), alt="Illustration for " + slide.title[:230])
+                else:
+                    raise AIServiceError("Choose an image or diagram to replace it with a picture.")
                 if change.image_asset:
-                    if not any(image["id"] == change.image_asset for image in context.images):
+                    if not any(asset["id"] == change.image_asset for asset in context.images):
                         raise AIServiceError("Attach the image before replacing an object with it.")
                     fields["asset_id"] = change.image_asset
                 else:
@@ -928,7 +1099,7 @@ async def propose(
                         staged = slide.model_copy(
                             update={
                                 "elements": [
-                                    item.model_copy(update={"asset_id": pending_id}) if item.id == element.id else item
+                                    image.model_copy(update={"asset_id": pending_id}) if item.id == element.id else item
                                     for item in slide.elements
                                 ]
                             }
@@ -936,8 +1107,20 @@ async def propose(
                         on_image = await preview.image(staged, pending_id)
                     fields["asset_id"] = (await generate_image(db, ai, change.image_prompt, on_preview=on_image))["id"]
                     generated += 1
+                if isinstance(element, Diagram):
+                    operations.append({"op": "replace_element", **operation, "element": {**dump(image), **fields}})
+                    continue
             if fields:
                 operations.append({"op": "update_element", **operation, "fields": fields})
+        elif slide and attached and change.image_asset == attached["id"] and change.action == "append_objects":
+            geometry = change.geometry.model_dump(exclude_none=True) if change.geometry else {}
+            if not {"x", "y", "width", "height"} <= geometry.keys():
+                raise AIServiceError("The AI did not provide a position and size for the attached image.")
+            x, y, width, height = (geometry[key] for key in ("x", "y", "width", "height"))
+            if not (0 <= x < x + width <= deck.width and 0 <= y < y + height <= deck.height):
+                raise AIServiceError("The AI placed the attached image outside the slide. Try another placement instruction.")
+            image = Image(asset_id=attached["id"], alt=attached["title"][:250], **geometry)
+            operations.append({"op": "add_elements", "slide_id": change.slide_id, "elements": [dump(image)]})
         elif change.action == "delete" and slide and request.scope != "object":
             operations.append({"op": "delete_slide", "slide_id": change.slide_id})
         elif change.notes is not None and slide and request.scope != "object":
@@ -956,6 +1139,32 @@ async def request_edits(db, ai, request, common, images, selection, *, on_text=N
             current["elements"] = [item for item in current["elements"] if item["id"] == str(request.element_id)]
         values.append(current)
     text = common + f"Allowed targets in this batch: {json.dumps(values, ensure_ascii=False)[:55000]}"
+
+    def validate_quick_edit(answer: EditAnswer) -> list[str]:
+        visual_ids = {
+            str(obj.id) for slide in selection for obj in slide.elements if isinstance(obj, (Diagram, Image)) and not obj.locked
+        }
+        if any(change.draft and change.action == "patch" and change.element_id not in visual_ids for change in answer.changes):
+            return [
+                "Preserve the existing slide layout. Patch specific objects by element_id or use append_objects for additions."
+            ]
+        return []
+
+    quick_rules = ""
+    if request.quick_edit:
+        quick_rules = """
+Apply the requested changes within the current slide using element IDs. Preserve its layout, background, title styling,
+unrelated objects, and speaker notes. Use the target slide's existing colors and typography for visual edits. Never
+return a full-slide replacement. To revise an editable diagram, patch its
+element_id and put the updated nodes and edges in draft. For a picture replacing an existing diagram or image, patch
+that element_id with image_asset or image_prompt and leave draft null. Preserve its position unless asked to move it.
+Use image generation only if the professor explicitly requests a new AI-generated illustration.
+If insert_image_id is supplied, use that exact attachment. To add it without rebuilding the slide, use
+append_objects with image_asset set to insert_image_id, element_id and draft null, and geometry with x, y, width,
+and height in inches. Use the requested placement or choose a free area clear of text. In a crowded area, move
+or resize only the affected unlocked objects and keep their labels legible. To replace an existing image, patch
+that image object's ID with image_asset set to insert_image_id and adjust geometry if requested.
+"""
     return await ask(
         db,
         ai,
@@ -965,12 +1174,19 @@ async def request_edits(db, ai, request, common, images, selection, *, on_text=N
         vision=bool(images),
         max_output_tokens=12000,
         on_text=on_text,
+        validate=validate_quick_edit if request.quick_edit else None,
         instructions=DRAFT_RULES
+        + "\n"
+        + ARCHITECTURE_DIAGRAMS
         + """
 On existing slides prefer minimal field changes using exact slide or object IDs. Use notes alone to update notes.
+For writing changes, preserve the slide's layout, images and unrelated wording. Keep revised copy short enough to
+fit the existing text box, and use speaker notes for detail.
 Use a draft to add a new slide, replace a whole slide if explicitly requested, or append objects with append_objects.
 Use append_slide with a draft to insert after a specific target, and delete only when the professor asks to remove an item.
+For an edit within an existing slide, leave the draft title empty to keep its current title. Give all new slides a title.
 For a new slide, return one change with an empty slide_id and a draft. Never target locked objects. Use inches for geometry.
 Replace images only with an attached image ID or an authorized image prompt.
-""",
+"""
+        + quick_rules,
     )
