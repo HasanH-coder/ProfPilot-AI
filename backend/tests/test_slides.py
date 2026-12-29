@@ -11,6 +11,7 @@ import io
 import re
 from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
@@ -20,7 +21,7 @@ from app.core.errors import AIServiceError
 from app.services.assessment_context import AssessmentContextService, DocumentRecord
 from app.services.document_ingestion import DocumentIngestionService, TranscribedPage, Transcription
 from app.services.document_parsers import PDF, parse_document
-from app.services.document_retrieval import DocumentRetrievalService
+from app.services.document_retrieval import DocumentRetrievalService, _search_words
 from app.services.slides import SlideIndex, render_pages, slide_problems
 from tests.helpers import auth, wait_for_run
 from tests.seed import pdf_bytes, seed_assessment, seed_document
@@ -301,6 +302,29 @@ def test_searching_finds_a_slide_by_its_words(supabase, db_a, ai):
     )
     assert "search_document_pages" in supabase.rpc_calls
     assert any("Hyperthreading runs two hardware threads" in excerpt.content for excerpt in excerpts)
+
+
+@pytest.mark.parametrize(
+    ("query", "words"),
+    [
+        ("Compare SVM and KNN", ["compare", "svm", "knn"]),
+        ("how does pca differ from lda?", ["pca", "differ", "lda"]),
+        ("Is AI scored by F1 or by AUC?", ["ai", "scored", "f1", "auc"]),
+        ("TRUE OR FALSE: use k-means for the two sets", ["true", "false", "k-means", "sets"]),
+        ("Explain how it is to be", []),
+    ],
+)
+def test_the_word_search_keeps_acronyms_and_drops_common_short_words(query, words):
+    assert _search_words(query) == words
+
+
+def test_searching_finds_a_slide_by_its_acronym(supabase, db_a, ai):
+    assessment = run(seed_assessment(db_a))
+    texts = ["Decision boundaries separate the classes of the data.", "An SVM picks the boundary with the widest margin."]
+    document = run(seed_document(supabase, db_a, assessment["id"], data=pdf_bytes(texts)))
+    run(DocumentIngestionService(db_a, ai).process(run(AssessmentContextService(db_a).get_document(document["id"]))))
+    found = run(DocumentRetrievalService(db_a, ai)._page_search(assessment["id"], "Explain SVM", 5))
+    assert [page["page_number"] for page in found] == [2]
 
 
 def test_no_exam_starts_while_a_lecture_is_still_being_read(api, supabase, db_a, ai):
