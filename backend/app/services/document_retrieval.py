@@ -26,7 +26,12 @@ _STOP = {
     "this", "that", "with", "from", "what", "which", "when", "where", "about", "into", "their", "there", "these",
     "those", "than", "then", "them", "they", "will", "would", "should", "could", "have", "each", "every",
     "apply", "explain", "describe", "question", "lecture", "topic", "concept", "student", "students", "using",
+    # Short ones: every other three-letter word is searched for, as it may be an acronym typed in lower case ("svm").
+    "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "has", "was", "his", "her", "him",
+    "she", "its", "our", "out", "off", "own", "too", "who", "how", "why", "now", "nor", "few", "yet", "did", "does",
+    "don", "one", "two", "use", "may", "let", "new", "via", "per", "get", "got", "say", "see", "way",
 }  # fmt: skip
+_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*")
 
 
 @dataclass
@@ -53,6 +58,14 @@ class Excerpt:
 
 def _clean(queries: list[str]) -> list[str]:
     return [query.strip()[:4000] for query in queries if query and query.strip()]
+
+
+def _search_words(query: str) -> list[str]:
+    """The words to look for in the slides. Two-letter words count only when written as a term ("AI", "F1"), since
+    in lower case they are nearly always "is", "of", "to"..."""
+    words = [word for word in _WORD.findall(query) if len(word) > 2 or (len(word) == 2 and word.upper() == word)]
+    # "or" joins the words in the search itself, so it can't be one of them.
+    return [word for word in dict.fromkeys(word.lower() for word in words) if word not in _STOP and word != "or"]
 
 
 class DocumentRetrievalService:
@@ -170,7 +183,7 @@ class DocumentRetrievalService:
 
     async def _page_search(self, assessment_id: str, query: str, count: int) -> list[dict]:
         """Analysed pages containing the query's words (any of them), best first; [] if unavailable."""
-        words = list(dict.fromkeys(word for word in re.findall(r"[A-Za-z][A-Za-z0-9-]{3,}", query.lower()) if word not in _STOP))
+        words = _search_words(query)
         if not words:
             return []
         try:
